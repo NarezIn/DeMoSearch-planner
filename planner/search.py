@@ -1,0 +1,413 @@
+"""
+A* search over climbing states, generated on the fly.
+
+Lazy evaluation: when a state is expanded, its neighbors pass only the cheap
+distance filter and are pushed with an optimistic cost (min_move_cost).
+The IK reach check and the physics run when such an edge reaches the top of
+the queue; its true cost then re-enters the queue. Because min_move_cost
+never exceeds a real move cost, this keeps A* optimal while skipping the
+physics for most neighbors that are never needed.
+
+k-best: each state may be expanded up to n_alternatives times (by different
+paths, without revisiting states), so the first n_alternatives goal arrivals
+are the cheapest beta and the next alternatives.
+"""
+
+from __future__ import annotations
+
+import heapq
+import itertools
+import time
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, field
+
+from planner.moves import Candidate, Move, MoveModel, State
+from planner.statics import PoseResult
+
+_WORKER: MoveModel | None = None
+
+
+def _init_worker(route, profile, cfg) -> None:
+    """
+    Build this worker process's own MoveModel (called once per process).
+
+    Args:
+        route (Route): validated route.
+        profile (BodyProfile): climber.
+        cfg (PlannerConfig): config.
+
+    Returns:
+        None
+    """
+    global _WORKER
+    _WORKER = MoveModel(route, profile, cfg)
+
+
+def _worker_eval(state: State, pose_a: PoseResult, cand: Candidate, known_poses: dict, known_reach: dict,
+                 smears: dict) -> tuple:
+    """
+    Evaluate one edge in a worker and return what it learned.
+
+    Args:
+        state (State): start state.
+        pose_a (PoseResult): its pose.
+        cand (Candidate): candidate.
+        known_poses (dict): poses the parent already has for states this edge may need.
+        known_reach (dict): in-between poses the parent already has.
+        smears (dict): smear spots referenced by the state or candidate.
+
+    Returns:
+        tuple: (moves, new pose cache entries, new reach cache entries, stat counters).
+    """
+    m = _WORKER
+    m.holds.update(smears)
+    for key, val in known_poses.items():
+        m.pose_cache.setdefault(key, val)
+    for key, val in known_reach.items():
+        m.reach_cache.setdefault(key, val)
+    before_p, before_r = set(m.pose_cache), set(m.reach_cache)
+    st0 = Counter(m.stats)
+    moves = m.evaluate(state, pose_a, cand)
+    new_p = {key: m.pose_cache[key] for key in m.pose_cache.keys() - before_p}
+    new_r = {key: m.reach_cache[key] for key in m.reach_cache.keys() - before_r}
+    return moves, new_p, new_r, m.stats - st0
+
+
+class _Evaluator:
+    """Evaluates queued edges, serially or in a process pool."""
+
+    def __init__(self, model: MoveModel, workers: int):
+        """
+        Start the worker pool if requested.
+
+        Args:
+            model (MoveModel): the main model (its caches receive all results).
+            workers (int): number of processes; 0 or 1 = serial.
+
+        Returns:
+            None
+        """
+        self.model = model
+        self.pool = None
+        if workers > 1:
+            self.pool = ProcessPoolExecutor(workers, initializer=_init_worker,
+                                            initargs=(model.route, model.sk.profile, model.cfg))
+
+    def close(self) -> None:
+        """
+        Shut down the worker pool.
+
+        Returns:
+            None
+        """
+        if self.pool is not None:
+            self.pool.shutdown(cancel_futures=True)
+
+    def _known(self, state: State, cand: Candidate) -> tuple[dict, dict, dict]:
+        """
+        Cached poses and smear spots an edge evaluation might use.
+
+        Args:
+            state (State): start state.
+            cand (Candidate): candidate.
+
+        Returns:
+            tuple[dict, dict, dict]: known poses, known reach poses, smear holds.
+        """
+        m = self.model
+        b = _candidate_state(state, cand)
+        cut = b.with_limb("LF", None).with_limb("RF", None)
+        poses = {k: m.pose_cache[k] for k in (b, cut) if k in m.pose_cache}
+        rkeys = [(b, cand.limbs[0])] if cand.kind in ("hand", "foot") else []
+        if cand.kind == "double_dyno":
+            rkeys = [(state.with_limb(h, (cand.target, "hand")), h) for h in ("LH", "RH")]
+        reach = {k: m.reach_cache[k] for k in rkeys if k in m.reach_cache}
+        ids = {e[0] for e in state if e} | ({cand.target} if cand.target else set())
+        smears = {i: m.holds[i] for i in ids if m.holds[i].is_smear}
+        return poses, reach, smears
+
+    def run(self, items: list[tuple[State, PoseResult, Candidate]]) -> list[list[Move]]:
+        """
+        Evaluate several edges.
+
+        Args:
+            items (list[tuple[State, PoseResult, Candidate]]): (state, pose, candidate) triples.
+
+        Returns:
+            list[list[Move]]: feasible moves of each edge, in the same order.
+        """
+        m = self.model
+        if self.pool is None or len(items) == 1:
+            return [m.evaluate(s, p, c) for s, p, c in items]
+        futs = [self.pool.submit(_worker_eval, s, p, c, *self._known(s, c)) for s, p, c in items]
+        out = []
+        for fut in futs:
+            moves, new_p, new_r, stats = fut.result()
+            for key, val in new_p.items():
+                m.pose_cache.setdefault(key, val)
+            for key, val in new_r.items():
+                m.reach_cache.setdefault(key, val)
+            m.stats.update(stats)
+            out.append(moves)
+        return out
+
+
+@dataclass
+class Beta:
+    """
+    One complete solution.
+
+    Attributes:
+        rank: 1 = cheapest.
+        cost: total cost (start pose cost + every move).
+        start_state: where the climb starts.
+        start_pose: optimized start pose.
+        start_cost: w_end * pose_cost(start).
+        moves: the moves in order.
+    """
+
+    rank: int
+    cost: float
+    start_state: State
+    start_pose: PoseResult
+    start_cost: float
+    moves: list[Move]
+
+
+@dataclass
+class SearchResult:
+    """
+    Search outcome.
+
+    Attributes:
+        betas: found solutions, cheapest first.
+        expanded: number of states expanded.
+        budget_exhausted: stopped because max_states was reached.
+        stats: solver counters and timing.
+        best_partial: furthest-progress path when no beta was found.
+        message: human-readable summary.
+    """
+
+    betas: list[Beta]
+    expanded: int
+    budget_exhausted: bool
+    stats: dict = field(default_factory=dict)
+    best_partial: Beta | None = None
+    message: str = ""
+
+
+@dataclass
+class _Label:
+    """A search node: a state reached by a specific path."""
+
+    state: State
+    g: float
+    parent: int
+    move: Move | None
+    pose: PoseResult
+    depth: int
+
+
+def _path(labels: list[_Label], li: int) -> list[int]:
+    """
+    Label indices from the start to li.
+
+    Args:
+        labels (list[_Label]): all labels.
+        li (int): last label.
+
+    Returns:
+        list[int]: indices, start first.
+    """
+    out = []
+    while li >= 0:
+        out.append(li)
+        li = labels[li].parent
+    return out[::-1]
+
+
+def _to_beta(labels: list[_Label], li: int, rank: int, w_end: float) -> Beta:
+    """
+    Build a Beta from a goal label.
+
+    Args:
+        labels (list[_Label]): all labels.
+        li (int): goal label.
+        rank (int): rank to assign.
+        w_end (float): weight of the start pose cost.
+
+    Returns:
+        Beta: the solution.
+    """
+    idx = _path(labels, li)
+    start = labels[idx[0]]
+    moves = [labels[i].move for i in idx[1:]]
+    return Beta(rank=rank, cost=labels[li].g, start_state=start.state, start_pose=start.pose,
+                start_cost=w_end * start.pose.cost, moves=moves)
+
+
+def _candidate_state(state: State, cand: Candidate) -> State:
+    """
+    State a candidate would lead to (for the heuristic only).
+
+    Args:
+        state (State): current state.
+        cand (Candidate): candidate.
+
+    Returns:
+        State: resulting state.
+    """
+    if cand.kind in ("hand", "double_dyno"):
+        for limb in cand.limbs:
+            state = state.with_limb(limb, (cand.target, "hand"))
+        return state
+    if cand.kind == "foot":
+        return state.with_limb(cand.limbs[0], (cand.target, cand.contact))
+    for limb in cand.limbs:
+        state = state.with_limb(limb, None)
+    return state
+
+
+def search(model: MoveModel, max_states: int | None = None, n_alternatives: int | None = None,
+           log=None, workers: int | None = None) -> SearchResult:
+    """
+    Find the cheapest beta and alternatives with lazy A*.
+
+    Args:
+        model (MoveModel): route + climber model.
+        max_states (int | None): expansion budget (config default if None).
+        n_alternatives (int | None): number of betas to return (config default if None).
+        log (callable | None): optional progress printer, called with a string.
+        workers (int | None): worker processes for edge evaluation (config default if None).
+
+    Returns:
+        SearchResult: betas and statistics.
+    """
+    ev = _Evaluator(model, model.cfg.search.workers if workers is None else workers)
+    try:
+        return _search(model, max_states, n_alternatives, log, ev)
+    finally:
+        ev.close()
+
+
+def _search(model: MoveModel, max_states: int | None, n_alternatives: int | None, log,
+            ev: _Evaluator) -> SearchResult:
+    """
+    The A* loop (see search()).
+
+    Args:
+        model (MoveModel): route + climber model.
+        max_states (int | None): expansion budget.
+        n_alternatives (int | None): number of betas.
+        log (callable | None): progress printer.
+        ev (_Evaluator): edge evaluator.
+
+    Returns:
+        SearchResult: betas and statistics.
+    """
+    cfg = model.cfg
+    sp = cfg.search
+    max_states = max_states or sp.max_states
+    k = n_alternatives or sp.n_alternatives
+    t0 = time.perf_counter()
+    starts = model.start_states()
+    if not starts:
+        return SearchResult([], 0, False, stats=dict(model.stats), message="no feasible start position")
+    labels: list[_Label] = []
+    heap: list = []
+    seq = itertools.count()
+    w_end = cfg.moves.w_end
+    lb = model.min_move_cost  # optimistic cost of a lazy (not yet evaluated) edge
+    bs = max(1, sp.batch_size if ev.pool is not None else 1)
+    for st, pose in starts:
+        labels.append(_Label(st, w_end * pose.cost, -1, None, pose, 0))
+        heapq.heappush(heap, (labels[-1].g + model.heuristic(st), next(seq), 0, len(labels) - 1))
+    expansions: dict[State, int] = {}
+    edge_cache: dict[tuple, list[Move]] = {}
+    cand_cache: dict[State, list[Candidate]] = {}
+    goals: list[int] = []
+    expanded = 0
+    exhausted = False
+    best_progress: tuple[tuple, int] | None = None
+    while heap:
+        f, _, typ, payload = heapq.heappop(heap)
+        if typ == 1:  # lazy edge: evaluate now, together with the next queued edges
+            batch = [payload]
+            held = []  # node entries popped while filling the batch; pushed back unchanged
+            while heap and len(batch) < bs and len(held) < 4 * bs:
+                entry = heapq.heappop(heap)
+                if entry[2] == 1:
+                    batch.append(entry[3])
+                else:
+                    held.append(entry)
+            for entry in held:
+                heapq.heappush(heap, entry)
+            todo, seen = [], set()
+            for li, cand in batch:
+                key = (labels[li].state, cand.key)
+                if key not in edge_cache and key not in seen:
+                    seen.add(key)
+                    todo.append((labels[li].state, labels[li].pose, cand))
+            for (s_, _, c_), moves in zip(todo, ev.run(todo)):
+                edge_cache[(s_, c_.key)] = moves
+            for li, cand in batch:
+                lab = labels[li]
+                moves = edge_cache[(lab.state, cand.key)]
+                if not moves:
+                    continue
+                on_path = {labels[i].state for i in _path(labels, li)}
+                for mv in moves:
+                    b = mv.state_to
+                    if expansions.get(b, 0) >= k or b in on_path:
+                        continue
+                    labels.append(_Label(b, lab.g + mv.cost, li, mv, mv.pose_end, lab.depth + 1))
+                    heapq.heappush(heap, (labels[-1].g + model.heuristic(b), next(seq), 0, len(labels) - 1))
+            continue
+        li = payload
+        lab = labels[li]
+        n = expansions.get(lab.state, 0)
+        if n >= k:
+            continue
+        expansions[lab.state] = n + 1
+        if model.is_goal(lab.state):
+            goals.append(li)
+            if log:
+                log(f"  beta {len(goals)} found: cost {lab.g:.2f}, {lab.depth} moves, {expanded} states expanded")
+            if len(goals) >= k:
+                break
+            continue
+        prog = (model.heuristic(lab.state), -max(model.pos(lab.state.hold(h))[1] for h in ("LH", "RH")), lab.g)
+        if best_progress is None or prog < best_progress[0]:
+            best_progress = (prog, li)
+        expanded += 1
+        if log and expanded % 50 == 0:
+            log(f"  expanded {expanded} states, g={lab.g:.2f}, {model.stats['pose_solves'] + model.stats['reach_solves']}"
+                f" pose solves, {time.perf_counter() - t0:.0f}s")
+        if expanded >= max_states:
+            exhausted = True
+            break
+        cands = cand_cache.get(lab.state)
+        if cands is None:
+            cands = model.candidates(lab.state, lab.pose)
+            cand_cache[lab.state] = cands
+        for cand in cands:
+            b_est = _candidate_state(lab.state, cand)
+            heapq.heappush(heap, (lab.g + lb + model.heuristic(b_est), next(seq), 1, (li, cand)))
+    # With an admissible heuristic goals arrive cheapest first; with the
+    # informed one they may not, so rank them by their true cost.
+    goals.sort(key=lambda li: labels[li].g)
+    betas = [_to_beta(labels, li, r + 1, w_end) for r, li in enumerate(goals)]
+    stats = dict(model.stats)
+    stats.update(expanded=expanded, labels=len(labels), seconds=round(time.perf_counter() - t0, 1),
+                 start_states=len(starts))
+    partial = None
+    if not betas and best_progress is not None:
+        partial = _to_beta(labels, best_progress[1], 0, w_end)
+    if betas:
+        msg = f"found {len(betas)} beta(s); best cost {betas[0].cost:.2f}"
+    elif exhausted:
+        msg = f"search budget of {max_states} states exhausted before reaching the top"
+    else:
+        msg = "no beta exists under the current rules and limits"
+    return SearchResult(betas, expanded, exhausted, stats=stats, best_partial=partial, message=msg)

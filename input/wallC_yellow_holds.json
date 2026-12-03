@@ -1,0 +1,594 @@
+{
+  "schema_version": "0.1",
+  "units": "meters",
+  "up_axis": "y",
+  "source_file": "wallC_overhang_right_yellow_marked.glb",
+  "wall_object": "wallC",
+  "wall_bottom_height": -0.0222,
+  "wall_bottom_raw_min": -0.0578,
+  "params": {
+    "wall": null,
+    "holds": "yellow",
+    "up": "y",
+    "radius": 0.35,
+    "exclude_margin": 0.03,
+    "ransac_iters": 500,
+    "ransac_thresh": 0.01,
+    "max_wall_angle": 80.0,
+    "max_gap": 0.04,
+    "straddle_frac": 0.1,
+    "grip_max_angle": 60.0,
+    "vertical_tol": 2.0,
+    "two_hands_width": 0.12,
+    "bottom_percentile": 0.5,
+    "bottom_warn": 0.05,
+    "weld_tol": 1e-05,
+    "flat_tol": 0.008,
+    "flat_frac": 0.5,
+    "min_protrusion": 0.015,
+    "min_faces": 30,
+    "min_grip_area": 0.0002,
+    "behind_tol": 0.02,
+    "seed": 0
+  },
+  "holds": [
+    {
+      "id": "yellow_v3_holds.001",
+      "position": [
+        0.42541,
+        0.42516,
+        -0.24543
+      ],
+      "height_m": 0.4474,
+      "facing": null,
+      "wall_normal": [
+        -0.00813,
+        -0.10061,
+        -0.99489
+      ],
+      "wall_angle_deg": -5.77,
+      "wall_kind": "overhang",
+      "protrusion_m": 0.0233,
+      "footprint_m": [
+        0.0789,
+        0.0697
+      ],
+      "grip_area_m2": 0.000153,
+      "slope_deg": null,
+      "incut_angle_deg": null,
+      "edge_depth_m": null,
+      "two_hands": false,
+      "mean_color": [
+        207,
+        179,
+        102
+      ],
+      "is_start": false,
+      "is_top": false,
+      "flags": [
+        "no_grip_surface"
+      ],
+      "n_faces": 59,
+      "surface_area_m2": 0.004829,
+      "wall_like_area_frac": 0.0,
+      "plane_inliers": 1586
+    },
+    {
+      "id": "yellow_v3_holds.002",
+      "position": [
+        0.46771,
+        0.65313,
+        -0.26909
+      ],
+      "height_m": 0.6753,
+      "facing": null,
+      "wall_normal": [
+        -0.00465,
+        -0.11163,
+        -0.99374
+      ],
+      "wall_angle_deg": -6.41,
+      "wall_kind": "overhang",
+      "protrusion_m": 0.0196,
+      "footprint_m": [
+        0.0764,
+        0.0737
+      ],
+      "grip_area_m2": 0.0,
+      "slope_deg": null,
+      "incut_angle_deg": null,
+      "edge_depth_m": null,
+      "two_hands": false,
+      "mean_color": [
+        194,
+        157,
+        64
+      ],
+      "is_start": false,
+      "is_top": false,
+      "flags": [
+        "no_grip_surface"
+      ],
+      "n_faces": 42,
+      "surface_area_m2": 0.004307,
+      "wall_like_area_frac": 0.0,
+      "plane_inliers": 1142
+    },
+    {
+      "id": "yellow_v3_holds.003",
+      "position": [
+        0.50329,
+        0.89852,
+        -0.30144
+      ],
+      "height_m": 0.9207,
+      "facing": null,
+      "wall_normal": [
+        -0.03219,
+        -0.09946,
+        -0.99452
+      ],
+      "wall_angle_deg": -5.71,
+      "wall_kind": "overhang",
+      "protrusion_m": 0.0286,
+      "footprint_m": [
+        0.0734,
+        0.0646
+      ],
+      "grip_area_m2": 5.6e-05,
+      "slope_deg": null,
+      "incut_angle_deg": null,
+      "edge_depth_m": null,
+      "two_hands": false,
+      "mean_color": [
+        167,
+        130,
+        71
+      ],
+      "is_start": false,
+      "is_top": false,
+      "flags": [
+        "no_grip_surface"
+      ],
+      "n_faces": 41,
+      "surface_area_m2": 0.003516,
+      "wall_like_area_frac": 0.0,
+      "plane_inliers": 722
+    },
+    {
+      "id": "yellow_v3_holds.004",
+      "position": [
+        0.59842,
+        1.13843,
+        -0.30026
+      ],
+      "height_m": 1.1606,
+      "facing": null,
+      "wall_normal": [
+        0.93062,
+        -0.19745,
+        -0.30817
+      ],
+      "wall_angle_deg": -11.39,
+      "wall_kind": "overhang",
+      "protrusion_m": 0.0155,
+      "footprint_m": [
+        0.0676,
+        0.0703
+      ],
+      "grip_area_m2": 0.0,
+      "slope_deg": null,
+      "incut_angle_deg": null,
+      "edge_depth_m": null,
+      "two_hands": false,
+      "mean_color": [
+        159,
+        129,
+        62
+      ],
+      "is_start": false,
+      "is_top": false,
+      "flags": [
+        "no_grip_surface"
+      ],
+      "n_faces": 48,
+      "surface_area_m2": 0.004188,
+      "wall_like_area_frac": 0.02,
+      "plane_inliers": 1002
+    },
+    {
+      "id": "yellow_v3_holds.005",
+      "position": [
+        0.70192,
+        1.45516,
+        -0.307
+      ],
+      "height_m": 1.4774,
+      "facing": null,
+      "wall_normal": [
+        0.92958,
+        -0.24254,
+        -0.27759
+      ],
+      "wall_angle_deg": -14.04,
+      "wall_kind": "overhang",
+      "protrusion_m": 0.048,
+      "footprint_m": [
+        0.1606,
+        0.2318
+      ],
+      "grip_area_m2": 0.0,
+      "slope_deg": null,
+      "incut_angle_deg": null,
+      "edge_depth_m": null,
+      "two_hands": true,
+      "mean_color": [
+        170,
+        148,
+        102
+      ],
+      "is_start": false,
+      "is_top": false,
+      "flags": [
+        "no_grip_surface"
+      ],
+      "n_faces": 176,
+      "surface_area_m2": 0.023603,
+      "wall_like_area_frac": 0.0,
+      "plane_inliers": 1110
+    },
+    {
+      "id": "yellow_v3_holds.006",
+      "position": [
+        0.73311,
+        1.71427,
+        -0.41138
+      ],
+      "height_m": 1.7365,
+      "facing": null,
+      "wall_normal": [
+        0.9265,
+        -0.26212,
+        -0.26999
+      ],
+      "wall_angle_deg": -15.2,
+      "wall_kind": "overhang",
+      "protrusion_m": 0.0454,
+      "footprint_m": [
+        0.146,
+        0.2006
+      ],
+      "grip_area_m2": 0.0,
+      "slope_deg": null,
+      "incut_angle_deg": null,
+      "edge_depth_m": null,
+      "two_hands": true,
+      "mean_color": [
+        165,
+        146,
+        93
+      ],
+      "is_start": false,
+      "is_top": false,
+      "flags": [
+        "no_grip_surface"
+      ],
+      "n_faces": 186,
+      "surface_area_m2": 0.023529,
+      "wall_like_area_frac": 0.0,
+      "plane_inliers": 843
+    },
+    {
+      "id": "yellow_v3_holds.008",
+      "position": [
+        0.45629,
+        1.8862,
+        -0.57751
+      ],
+      "height_m": 1.9084,
+      "facing": [
+        -0.37147,
+        0.59099,
+        -0.71606
+      ],
+      "wall_normal": [
+        -0.32231,
+        -0.22246,
+        -0.92012
+      ],
+      "wall_angle_deg": -12.85,
+      "wall_kind": "overhang",
+      "protrusion_m": 0.0278,
+      "footprint_m": [
+        0.4298,
+        0.1686
+      ],
+      "grip_area_m2": 0.003442,
+      "slope_deg": 53.77,
+      "incut_angle_deg": -53.5,
+      "edge_depth_m": 0.0376,
+      "two_hands": true,
+      "mean_color": [
+        217,
+        186,
+        102
+      ],
+      "is_start": false,
+      "is_top": false,
+      "flags": [
+        "points_behind_wall"
+      ],
+      "n_faces": 353,
+      "surface_area_m2": 0.042699,
+      "wall_like_area_frac": 0.011,
+      "plane_inliers": 1353
+    },
+    {
+      "id": "yellow_v3_holds.007",
+      "position": [
+        0.70913,
+        1.92265,
+        -0.571
+      ],
+      "height_m": 1.9449,
+      "facing": [
+        0.6851,
+        0.52711,
+        -0.50278
+      ],
+      "wall_normal": [
+        0.84909,
+        -0.29983,
+        -0.43492
+      ],
+      "wall_angle_deg": -17.45,
+      "wall_kind": "overhang",
+      "protrusion_m": 0.0227,
+      "footprint_m": [
+        0.0665,
+        0.0688
+      ],
+      "grip_area_m2": 0.000201,
+      "slope_deg": 58.19,
+      "incut_angle_deg": -57.86,
+      "edge_depth_m": 0.011,
+      "two_hands": false,
+      "mean_color": [
+        173,
+        146,
+        74
+      ],
+      "is_start": false,
+      "is_top": false,
+      "flags": [],
+      "n_faces": 45,
+      "surface_area_m2": 0.003836,
+      "wall_like_area_frac": 0.0,
+      "plane_inliers": 751
+    },
+    {
+      "id": "yellow_v3_holds.009",
+      "position": [
+        0.48905,
+        2.15579,
+        -0.6666
+      ],
+      "height_m": 2.178,
+      "facing": [
+        -0.46503,
+        0.57078,
+        -0.67673
+      ],
+      "wall_normal": [
+        -0.30542,
+        -0.24959,
+        -0.91893
+      ],
+      "wall_angle_deg": -14.45,
+      "wall_kind": "overhang",
+      "protrusion_m": 0.0363,
+      "footprint_m": [
+        0.3902,
+        0.1604
+      ],
+      "grip_area_m2": 0.001476,
+      "slope_deg": 55.2,
+      "incut_angle_deg": -54.11,
+      "edge_depth_m": 0.025,
+      "two_hands": true,
+      "mean_color": [
+        222,
+        192,
+        104
+      ],
+      "is_start": false,
+      "is_top": false,
+      "flags": [],
+      "n_faces": 283,
+      "surface_area_m2": 0.037908,
+      "wall_like_area_frac": 0.089,
+      "plane_inliers": 919
+    },
+    {
+      "id": "yellow_v3_holds.010",
+      "position": [
+        0.80705,
+        2.19634,
+        -0.61582
+      ],
+      "height_m": 2.2186,
+      "facing": null,
+      "wall_normal": [
+        0.82674,
+        -0.32277,
+        -0.46078
+      ],
+      "wall_angle_deg": -18.83,
+      "wall_kind": "overhang",
+      "protrusion_m": 0.0538,
+      "footprint_m": [
+        0.1472,
+        0.2573
+      ],
+      "grip_area_m2": 0.0,
+      "slope_deg": null,
+      "incut_angle_deg": null,
+      "edge_depth_m": null,
+      "two_hands": true,
+      "mean_color": [
+        179,
+        159,
+        101
+      ],
+      "is_start": false,
+      "is_top": false,
+      "flags": [
+        "no_grip_surface"
+      ],
+      "n_faces": 211,
+      "surface_area_m2": 0.027108,
+      "wall_like_area_frac": 0.0,
+      "plane_inliers": 1043
+    },
+    {
+      "id": "yellow_v3_holds.011",
+      "position": [
+        0.48027,
+        2.43814,
+        -0.77272
+      ],
+      "height_m": 2.4604,
+      "facing": [
+        -0.38674,
+        0.55995,
+        -0.73272
+      ],
+      "wall_normal": [
+        -0.30738,
+        -0.34706,
+        -0.88604
+      ],
+      "wall_angle_deg": -20.31,
+      "wall_kind": "overhang",
+      "protrusion_m": 0.0555,
+      "footprint_m": [
+        0.4054,
+        0.1827
+      ],
+      "grip_area_m2": 0.001271,
+      "slope_deg": 55.95,
+      "incut_angle_deg": -55.64,
+      "edge_depth_m": 0.0272,
+      "two_hands": true,
+      "mean_color": [
+        204,
+        176,
+        107
+      ],
+      "is_start": false,
+      "is_top": false,
+      "flags": [],
+      "n_faces": 293,
+      "surface_area_m2": 0.039086,
+      "wall_like_area_frac": 0.003,
+      "plane_inliers": 893
+    },
+    {
+      "id": "yellow_v3_holds.012",
+      "position": [
+        0.83216,
+        2.60474,
+        -0.83395
+      ],
+      "height_m": 2.627,
+      "facing": null,
+      "wall_normal": [
+        0.7302,
+        -0.35509,
+        -0.58371
+      ],
+      "wall_angle_deg": -20.8,
+      "wall_kind": "overhang",
+      "protrusion_m": 0.0548,
+      "footprint_m": [
+        0.1535,
+        0.1968
+      ],
+      "grip_area_m2": 0.0,
+      "slope_deg": null,
+      "incut_angle_deg": null,
+      "edge_depth_m": null,
+      "two_hands": true,
+      "mean_color": [
+        176,
+        160,
+        119
+      ],
+      "is_start": false,
+      "is_top": false,
+      "flags": [
+        "no_grip_surface"
+      ],
+      "n_faces": 185,
+      "surface_area_m2": 0.021188,
+      "wall_like_area_frac": 0.0,
+      "plane_inliers": 1143
+    },
+    {
+      "id": "yellow_v3_holds.013",
+      "position": [
+        0.83746,
+        3.1341,
+        -1.16015
+      ],
+      "height_m": 3.1563,
+      "facing": [
+        0.68337,
+        0.7299,
+        -0.01608
+      ],
+      "wall_normal": [
+        0.52175,
+        -0.46216,
+        -0.71707
+      ],
+      "wall_angle_deg": -27.53,
+      "wall_kind": "overhang",
+      "protrusion_m": 0.0559,
+      "footprint_m": [
+        0.1924,
+        0.1628
+      ],
+      "grip_area_m2": 0.000633,
+      "slope_deg": 43.12,
+      "incut_angle_deg": -29.62,
+      "edge_depth_m": 0.029,
+      "two_hands": true,
+      "mean_color": [
+        171,
+        153,
+        110
+      ],
+      "is_start": false,
+      "is_top": false,
+      "flags": [],
+      "n_faces": 313,
+      "surface_area_m2": 0.029661,
+      "wall_like_area_frac": 0.0,
+      "plane_inliers": 1369
+    }
+  ],
+  "other_hold_objects": [
+    "blue_v5_holds.009",
+    "blue_v5_holds.008",
+    "blue_v5_holds.007",
+    "blue_v5_holds.006",
+    "blue_v5_holds.005",
+    "blue_v5_holds.004",
+    "blue_v5_holds.003",
+    "blue_v5_holds.002",
+    "blue_v5_holds.001"
+  ],
+  "start_hold_ids": ["yellow_v3_holds.005"],
+  "top_hold_id": "yellow_v3_holds.013"
+}

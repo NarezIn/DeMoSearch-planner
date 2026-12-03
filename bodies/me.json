@@ -1,0 +1,16 @@
+{
+  "name": "me",
+  "_note": "PLACEHOLDER (170 cm / 65 kg). Replace with your own measurements. leg_length_m = floor to hip joint (~0.53 x height). Strength values left null default from body weight (see planner/config.py StrengthParams).",
+  "height_m": 1.70,
+  "arm_span_m": 1.72,
+  "leg_length_m": 0.90,
+  "weight_kg": 65,
+  "sex": "male",
+  "strength": {
+    "max_hang_20mm_added_kg": null,
+    "max_weighted_pullup_added_kg": null,
+    "max_squat_kg": null,
+    "max_leg_press_kg": null,
+    "hanging_leg_raise_reps": null
+  }
+}

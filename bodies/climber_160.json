@@ -1,0 +1,15 @@
+{
+  "name": "climber_160",
+  "height_m": 1.60,
+  "arm_span_m": 1.61,
+  "leg_length_m": 0.85,
+  "weight_kg": 55,
+  "sex": "female",
+  "strength": {
+    "max_hang_20mm_added_kg": 8,
+    "max_weighted_pullup_added_kg": 10,
+    "max_squat_kg": 55,
+    "max_leg_press_kg": null,
+    "hanging_leg_raise_reps": 6
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "name": "climber_190",
+  "height_m": 1.90,
+  "arm_span_m": 1.95,
+  "leg_length_m": 1.01,
+  "weight_kg": 82,
+  "sex": "male",
+  "strength": {
+    "max_hang_20mm_added_kg": 15,
+    "max_weighted_pullup_added_kg": 20,
+    "max_squat_kg": 90,
+    "max_leg_press_kg": null,
+    "hanging_leg_raise_reps": 8
+  }
+}

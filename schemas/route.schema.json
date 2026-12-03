@@ -1,0 +1,946 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DeMoSearch route file",
+  "description": "Holds of one bouldering route, written by extract_holds.py (mesh-processing repo) or hold_detection and read by the DeMoSearch planner. Units: meters, +Y up, wall bottom at wall_bottom_height. Supported schema_version: 0.1, 5.0. See docs/route_format.md.",
+  "$defs": {
+    "HoldModel": {
+      "additionalProperties": true,
+      "description": "One hold as written by extract_holds.py (schema 0.1).\n\nEvery key must be present. Grip features may be null when they could not\nbe measured; the planner then uses documented defaults.",
+      "properties": {
+        "id": {
+          "description": "Unique hold id",
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "position": {
+          "description": "Hold center in wall coordinates, meters, +Y up",
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Position",
+          "type": "array"
+        },
+        "height_m": {
+          "description": "position.y minus wall_bottom_height, meters",
+          "maximum": 30.0,
+          "minimum": -1.0,
+          "title": "Height M",
+          "type": "number"
+        },
+        "facing": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Unit normal of the grippable surface, or null",
+          "title": "Facing"
+        },
+        "wall_normal": {
+          "description": "Unit wall normal at the hold, pointing toward the climber",
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Wall Normal",
+          "type": "array"
+        },
+        "wall_angle_deg": {
+          "description": "asin(wall_normal.y): negative = overhang",
+          "maximum": 90,
+          "minimum": -90,
+          "title": "Wall Angle Deg",
+          "type": "number"
+        },
+        "wall_kind": {
+          "enum": [
+            "slab",
+            "vertical",
+            "overhang",
+            "roof"
+          ],
+          "title": "Wall Kind",
+          "type": "string"
+        },
+        "protrusion_m": {
+          "description": "How far the hold sticks out of the wall, meters",
+          "maximum": 0.5,
+          "minimum": 0.0,
+          "title": "Protrusion M",
+          "type": "number"
+        },
+        "footprint_m": {
+          "description": "Hold extent on the wall [width, height], meters",
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Footprint M",
+          "type": "array"
+        },
+        "grip_area_m2": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Grip Area M2"
+        },
+        "slope_deg": {
+          "anyOf": [
+            {
+              "maximum": 180.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Angle between facing and +Y",
+          "title": "Slope Deg"
+        },
+        "incut_angle_deg": {
+          "anyOf": [
+            {
+              "maximum": 180.0,
+              "minimum": -180.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "+ = incut, - = sloping",
+          "title": "Incut Angle Deg"
+        },
+        "edge_depth_m": {
+          "anyOf": [
+            {
+              "maximum": 0.3,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Usable lip depth, meters",
+          "title": "Edge Depth M"
+        },
+        "two_hands": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether both hands fit on the hold",
+          "title": "Two Hands"
+        },
+        "mean_color": {
+          "description": "Mean RGB, 0-255",
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "integer"
+            }
+          ],
+          "title": "Mean Color",
+          "type": "array"
+        },
+        "is_start": {
+          "title": "Is Start",
+          "type": "boolean"
+        },
+        "is_top": {
+          "title": "Is Top",
+          "type": "boolean"
+        },
+        "flags": {
+          "description": "Machine flags and human notes about data quality",
+          "items": {
+            "type": "string"
+          },
+          "title": "Flags",
+          "type": "array"
+        },
+        "n_faces": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "N Faces"
+        },
+        "surface_area_m2": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Surface Area M2"
+        },
+        "wall_like_area_frac": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wall Like Area Frac"
+        },
+        "plane_inliers": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plane Inliers"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "height_m",
+        "facing",
+        "wall_normal",
+        "wall_angle_deg",
+        "wall_kind",
+        "protrusion_m",
+        "footprint_m",
+        "grip_area_m2",
+        "slope_deg",
+        "incut_angle_deg",
+        "edge_depth_m",
+        "two_hands",
+        "mean_color",
+        "is_start",
+        "is_top",
+        "flags"
+      ],
+      "title": "HoldModel",
+      "type": "object"
+    },
+    "HoldModelV5": {
+      "additionalProperties": true,
+      "description": "One hold in schema 5.0: the 0.1 hold plus the hold type and data-quality fields.\n\nEvery key must be present. A planning field that could not be measured is\nnull, and the hold's flags say why; constant placeholders are not allowed.",
+      "properties": {
+        "id": {
+          "description": "Unique hold id",
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "position": {
+          "description": "Hold center in wall coordinates, meters, +Y up",
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Position",
+          "type": "array"
+        },
+        "height_m": {
+          "description": "position.y minus wall_bottom_height, meters",
+          "maximum": 30.0,
+          "minimum": -1.0,
+          "title": "Height M",
+          "type": "number"
+        },
+        "facing": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Unit normal of the grippable surface, or null",
+          "title": "Facing"
+        },
+        "wall_normal": {
+          "description": "Unit wall normal at the hold, pointing toward the climber",
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Wall Normal",
+          "type": "array"
+        },
+        "wall_angle_deg": {
+          "description": "asin(wall_normal.y): negative = overhang",
+          "maximum": 90,
+          "minimum": -90,
+          "title": "Wall Angle Deg",
+          "type": "number"
+        },
+        "wall_kind": {
+          "enum": [
+            "slab",
+            "vertical",
+            "overhang",
+            "roof"
+          ],
+          "title": "Wall Kind",
+          "type": "string"
+        },
+        "protrusion_m": {
+          "description": "How far the hold sticks out of the wall, meters",
+          "maximum": 0.5,
+          "minimum": 0.0,
+          "title": "Protrusion M",
+          "type": "number"
+        },
+        "footprint_m": {
+          "description": "Hold extent on the wall [width, height], meters",
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Footprint M",
+          "type": "array"
+        },
+        "grip_area_m2": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Grip Area M2"
+        },
+        "slope_deg": {
+          "anyOf": [
+            {
+              "maximum": 180.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Angle between facing and +Y",
+          "title": "Slope Deg"
+        },
+        "incut_angle_deg": {
+          "anyOf": [
+            {
+              "maximum": 180.0,
+              "minimum": -180.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "+ = incut, - = sloping",
+          "title": "Incut Angle Deg"
+        },
+        "edge_depth_m": {
+          "anyOf": [
+            {
+              "maximum": 0.3,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Usable lip depth, meters",
+          "title": "Edge Depth M"
+        },
+        "two_hands": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether both hands fit on the hold",
+          "title": "Two Hands"
+        },
+        "mean_color": {
+          "description": "Mean RGB, 0-255",
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "integer"
+            }
+          ],
+          "title": "Mean Color",
+          "type": "array"
+        },
+        "is_start": {
+          "title": "Is Start",
+          "type": "boolean"
+        },
+        "is_top": {
+          "title": "Is Top",
+          "type": "boolean"
+        },
+        "flags": {
+          "description": "Machine flags and human notes about data quality",
+          "items": {
+            "type": "string"
+          },
+          "title": "Flags",
+          "type": "array"
+        },
+        "n_faces": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "N Faces"
+        },
+        "surface_area_m2": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Surface Area M2"
+        },
+        "wall_like_area_frac": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wall Like Area Frac"
+        },
+        "plane_inliers": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plane Inliers"
+        },
+        "hold_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Hold class from the image classifier (e.g. jug, crimp); null or 'unknown' = not classified",
+          "title": "Hold Type"
+        },
+        "hold_type_confidence": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Classifier score for hold_type, 0..1",
+          "title": "Hold Type Confidence"
+        },
+        "hold_type_source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What produced hold_type (e.g. the model name), or null",
+          "title": "Hold Type Source"
+        },
+        "geometry_reliable": {
+          "description": "False: the writer does not trust this hold's geometry; the planner then uses default grip features",
+          "title": "Geometry Reliable",
+          "type": "boolean"
+        },
+        "geometry_status": {
+          "description": "How the geometry was obtained, e.g. mesh_scan, multi_view, single_view",
+          "minLength": 1,
+          "title": "Geometry Status",
+          "type": "string"
+        },
+        "needs_review": {
+          "description": "True: a person should check this hold (reported as a warning)",
+          "title": "Needs Review",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "position",
+        "height_m",
+        "facing",
+        "wall_normal",
+        "wall_angle_deg",
+        "wall_kind",
+        "protrusion_m",
+        "footprint_m",
+        "grip_area_m2",
+        "slope_deg",
+        "incut_angle_deg",
+        "edge_depth_m",
+        "two_hands",
+        "mean_color",
+        "is_start",
+        "is_top",
+        "flags",
+        "hold_type",
+        "hold_type_confidence",
+        "hold_type_source",
+        "geometry_reliable",
+        "geometry_status",
+        "needs_review"
+      ],
+      "title": "HoldModelV5",
+      "type": "object"
+    },
+    "RouteFileModel": {
+      "additionalProperties": true,
+      "description": "Top level of a route file (schema 0.1).",
+      "properties": {
+        "schema_version": {
+          "const": "0.1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "units": {
+          "const": "meters",
+          "title": "Units",
+          "type": "string"
+        },
+        "up_axis": {
+          "const": "y",
+          "title": "Up Axis",
+          "type": "string"
+        },
+        "source_file": {
+          "title": "Source File",
+          "type": "string"
+        },
+        "wall_object": {
+          "title": "Wall Object",
+          "type": "string"
+        },
+        "wall_bottom_height": {
+          "description": "Y of the wall bottom (floor), meters",
+          "title": "Wall Bottom Height",
+          "type": "number"
+        },
+        "wall_bottom_raw_min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wall Bottom Raw Min"
+        },
+        "params": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Params"
+        },
+        "holds": {
+          "items": {
+            "$ref": "#/$defs/HoldModel"
+          },
+          "minItems": 1,
+          "title": "Holds",
+          "type": "array"
+        },
+        "start_hold_ids": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Start Hold Ids",
+          "type": "array"
+        },
+        "top_hold_id": {
+          "title": "Top Hold Id",
+          "type": "string"
+        },
+        "other_hold_objects": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Other Hold Objects"
+        }
+      },
+      "required": [
+        "schema_version",
+        "units",
+        "up_axis",
+        "source_file",
+        "wall_object",
+        "wall_bottom_height",
+        "holds",
+        "start_hold_ids",
+        "top_hold_id"
+      ],
+      "title": "RouteFileModel",
+      "type": "object"
+    },
+    "RouteFileModelV5": {
+      "additionalProperties": true,
+      "description": "Top level of a route file (schema 5.0): the 0.1 fields plus the 4.0 top-level fields.",
+      "properties": {
+        "schema_version": {
+          "const": "5.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "units": {
+          "const": "meters",
+          "title": "Units",
+          "type": "string"
+        },
+        "up_axis": {
+          "const": "y",
+          "title": "Up Axis",
+          "type": "string"
+        },
+        "source_file": {
+          "title": "Source File",
+          "type": "string"
+        },
+        "wall_object": {
+          "title": "Wall Object",
+          "type": "string"
+        },
+        "wall_bottom_height": {
+          "description": "Y of the wall bottom (floor), meters",
+          "title": "Wall Bottom Height",
+          "type": "number"
+        },
+        "wall_bottom_raw_min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wall Bottom Raw Min"
+        },
+        "params": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Params"
+        },
+        "holds": {
+          "items": {
+            "$ref": "#/$defs/HoldModelV5"
+          },
+          "minItems": 1,
+          "title": "Holds",
+          "type": "array"
+        },
+        "start_hold_ids": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Start Hold Ids",
+          "type": "array"
+        },
+        "top_hold_id": {
+          "title": "Top Hold Id",
+          "type": "string"
+        },
+        "other_hold_objects": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Other Hold Objects"
+        },
+        "height_reference": {
+          "description": "How wall_bottom_height was found, e.g. mesh_bottom_percentile",
+          "minLength": 1,
+          "title": "Height Reference",
+          "type": "string"
+        },
+        "limitations": {
+          "description": "Codes for limits that apply to the whole file; [] if none",
+          "items": {
+            "type": "string"
+          },
+          "title": "Limitations",
+          "type": "array"
+        },
+        "analysis_mode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Analysis Mode"
+        },
+        "wall": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wall"
+        },
+        "observations": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observations"
+        },
+        "review": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Review"
+        }
+      },
+      "required": [
+        "schema_version",
+        "units",
+        "up_axis",
+        "source_file",
+        "wall_object",
+        "wall_bottom_height",
+        "holds",
+        "start_hold_ids",
+        "top_hold_id",
+        "height_reference",
+        "limitations"
+      ],
+      "title": "RouteFileModelV5",
+      "type": "object"
+    }
+  },
+  "discriminator": {
+    "mapping": {
+      "0.1": "#/$defs/RouteFileModel",
+      "5.0": "#/$defs/RouteFileModelV5"
+    },
+    "propertyName": "schema_version"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/RouteFileModel"
+    },
+    {
+      "$ref": "#/$defs/RouteFileModelV5"
+    }
+  ]
+}

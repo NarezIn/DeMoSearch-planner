@@ -1,0 +1,14 @@
+# Settings used for the scanned wallC routes.
+#   python -m planner.cli tests/data/wallC_yellow_holds.json --config configs/real_routes.yaml \
+#       --body bodies/me.json --body bodies/climber_160.json --body bodies/climber_190.json --out results/
+search:
+  # Accuracy first: the admissible heuristic guarantees the cheapest beta.
+  # It is slow on real routes: on wallC yellow, 600 states (15 minutes) only
+  # reached path cost 18, while the betas found by the faster "informed"
+  # heuristic cost about 33. Raise --budget until the search reaches the top.
+  heuristic: admissible
+holds:
+  # The finish hold of wallC yellow (3.16 m) is measured as a sideways-facing
+  # sloper; no finish position with both hands on it is holdable. High holds are
+  # hard to scan, so their grip features fall back to the defaults above this height.
+  unreliable_above_height_m: 3.0

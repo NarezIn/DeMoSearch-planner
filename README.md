@@ -1,0 +1,103 @@
+# DeMoSearch planner
+
+## To do with Diaz (route format and hold_detection)
+
+The route format is the only interface between the planner and the two
+programs that write route files. The draft spec is schema 5.0 in
+`docs/route_format.md`.
+
+- [ ] **Check and agree on schema 5.0 together.** Go through
+      `docs/route_format.md`: the three groups of fields (planning, quality,
+      source), the five 4.0 fields left out as exact copies, the rule
+      "measured or null, never a placeholder", and the version string `5.0`.
+      Any change goes into `planner/schema.py` and the doc, followed by
+      `python -m planner.schema`.
+- [ ] **Answer the open questions** at the end of `docs/route_format.md`: what
+      `surface_normal` means, which `hold_type` labels hold_detection can
+      output, and the values of `opening_direction`.
+- [ ] **Agree on the flag and limitation codes** (for example
+      `scale_not_verified`), so that the planner knows which codes mean
+      "use default grip features" and which mean "warn only".
+- [ ] **Diaz: move hold_detection to 5.0.** Follow the checklist in
+      `docs/route_format.md` ("Moving hold_detection from 4.0 to 5.0"):
+      measured gravity, metric scale, per-hold wall normals and sizes; `null`
+      plus a flag where something can't be measured; no placeholders. Validate
+      the output against `schemas/route.schema.json` in hold_detection's tests.
+- [ ] **Me: move `extract_holds.py` to 5.0** (mesh-processing repo). Add the
+      version, `height_reference`, `limitations` and six hold keys (checklist
+      in `docs/route_format.md`).
+- [ ] **Check on real routes.** Get at least 3 complete real routes as 5.0 files
+      and load each one in the planner, which runs every check in the spec.
+      Compare a few hold heights with tape measurements; they should agree
+      within a few cm. (We have wallC yellow and wallC blue, both 0.1, so a
+      third route is needed.)
+
+## About
+
+Plans personalized bouldering beta: given a route JSON (holds with 3D
+positions and grip features, written by `extract_holds.py` in the
+mesh-processing repo or by hold_detection; see `docs/route_format.md`) and a
+climber's body profile, it searches for the cheapest sequence of moves with
+A* and a physics-based cost, and draws it as a stick figure with the
+climber's proportions.
+
+```
+pip install -r requirements.txt
+python -m planner.cli tests/data/wallC_yellow_holds.json --body bodies/me.json --out results/
+python -m planner.cli ROUTE --body bodies/climber_160.json --body bodies/climber_190.json --out results/
+# settings for the scanned wallC routes (admissible heuristic, high holds use default grip features; slow):
+python -m planner.cli tests/data/wallC_yellow_holds.json --config configs/real_routes.yaml \
+    --body bodies/me.json --body bodies/climber_160.json --body bodies/climber_190.json --out results/
+python -m pytest                      # all tests (the search tests take several minutes)
+python -m pytest -m "not slow"        # fast tests only
+```
+
+Useful CLI options: `--budget N` (max states expanded), `--alternatives K`,
+`--heuristic admissible|informed`, `--heuristic-weight W`, `--workers N`,
+`--unreliable-above M` (grip features of holds above M meters fall back to defaults),
+`--config my.yaml` (override any value in `planner/config.py`),
+`--format gif|mp4`, `--no-images`, `--no-animation`.
+
+## Outputs (per climber, under `OUT/<route>/<climber>/`)
+
+* `beta.json`: the cheapest beta and the alternatives. Each move has the limb,
+  from/to hold, move type, every cost term, the most loaded contact, technique
+  labels with the measured values behind them, and the optimized poses. It
+  also lists the holds that used default grip features, the hold and file
+  warnings (`hold_warnings`, `route_warnings`) and the full config.
+* `moves.txt`: the printed move list, e.g.
+  `1. RH to 010 (static, cost 3.2, max load: LH 64%)`. `*` marks holds with
+  default grip features.
+* `beta_1/state_XX_*.png`: one image per state (3D view, front view, side view).
+* `beta_1.gif` (or `.mp4`): animation interpolating between the optimized poses,
+  with the center-of-mass arc of dynamic moves.
+* With two or more climbers: `OUT/<route>/compare.png` and `compare.gif`.
+
+## Modules
+
+| Module | Role |
+|---|---|
+| `schema.py` | route format (Pydantic), validation, defaults for missing features; `python -m planner.schema` regenerates `schemas/route.schema.json` |
+| `body.py` | body profile, segment lengths and masses (de Leva 1996), kinematic chain with analytic Jacobians, joint limits, strength-derived torque and force limits |
+| `wall.py` | wall surface fitted through the holds, force cones and capacities of hand/toe/heel/smear contacts |
+| `statics.py` | least-effort pose: joint angles and contact forces optimized together (SLSQP) under equilibrium, friction-cone, wall and joint-limit constraints |
+| `moves.py` | states, neighbor generation, transition costs per move type, heuristics |
+| `search.py` | lazy A* with k-best alternatives and a parallel edge evaluator |
+| `labels.py` | technique labels (match, cut feet, dyno/deadpoint, heel hook, flag, drop knee, high step, lock-off) |
+| `viz.py` | state images, animations, two-climber comparison |
+| `config.py` | every weight and threshold, with comments; YAML overrides |
+| `cli.py` | command line |
+
+The route format is documented in `docs/route_format.md`.
+
+## Search heuristics
+
+* `admissible` (default): remaining moves (from the climber's maximum reach)
+  times a provable minimum move cost. A* then returns the cheapest beta.
+  Pose costs cannot be bounded tightly in advance, so this estimate is weak
+  and the search explores almost like Dijkstra: fine for short synthetic
+  routes, too slow for real ones within a few hundred states.
+* `informed`: remaining height divided by a typical rise per hand move, times a
+  typical move cost calibrated on the start pose. It finds betas in tens of
+  states instead of thousands, but the result is not guaranteed to be the
+  cheapest.
