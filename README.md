@@ -58,6 +58,41 @@ Useful CLI options: `--budget N` (max states expanded), `--alternatives K`,
 `--config my.yaml` (override any value in `planner/config.py`),
 `--format gif|mp4`, `--no-images`, `--no-animation`.
 
+## HTTP API for the 3D demo
+
+Run this service on the same machine as the wall API. It uses CPU workers and
+stores jobs under `results/api` by default. Start one Uvicorn process from the
+repository root.
+
+```bash
+python -m pip install -r requirements-api.txt
+export PLANNER_API_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+python -m uvicorn planner.api:create_app --factory --host 127.0.0.1 --port 8001
+```
+
+Swagger is at `http://127.0.0.1:8001/docs` and OpenAPI JSON is at
+`/openapi.json`. Use `Authorization: Bearer <PLANNER_API_TOKEN>` for both
+operations. Set the token in the app configuration. For a phone on the same
+network, use a reachable address and bind the service to that interface.
+
+1. Send `POST /plans` with `{"scene": scene}`, where `scene` is the metric,
+   Y-up route scene from `planner-input`. Include one or two start holds and a
+   finish. Optionally supply a `body` profile and a search `budget`. The
+   default is the demo body profile and 100 search states.
+2. Save the `status_url` from the HTTP 202 response. Poll it about once per
+   second until `succeeded`, `no_route`, or `failed`.
+3. On success, `beta` contains the same data as the CLI's `beta.json`. Use
+   each move's `to_hold` to highlight known holds in the paired GLB. Smear
+   contacts can be looked up in `beta.smear_spots`. On `no_route`, show
+   `beta.search.message` and any available `beta.best_partial`.
+   On HTTP 422, check calibration and the selected hold IDs.
+
+The worker runs one search at a time. The default timeout is 300 seconds,
+configurable with `PLANNER_TIMEOUT_S`. A full queue returns HTTP 429 with
+`Retry-After`. Use `PLANNER_API_ROOT` to change job storage. Finished results
+remain available after restart. The existing CLI also supports rendering images,
+GIFs, and video.
+
 ## Outputs (per climber, under `OUT/<route>/<climber>/`)
 
 * `beta.json`: the cheapest beta and the alternatives. Each move has the limb,
