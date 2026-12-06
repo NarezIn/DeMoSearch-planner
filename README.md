@@ -13,16 +13,18 @@ programs that write route files. The draft spec is schema 5.0 in
       Any change goes into `planner/schema.py` and the doc, followed by
       `python -m planner.schema`.
 - [ ] **Answer the open questions** at the end of `docs/route_format.md`: what
-      `surface_normal` means, which `hold_type` labels hold_detection can
-      output, and the values of `opening_direction`.
+      `surface_normal` means, the values of `opening_direction`, and whether
+      5.0 accepts the four exact copies hold_detection still writes. (The
+      `hold_type` labels are answered; they now choose the default grip features.)
 - [ ] **Agree on the flag and limitation codes** (for example
       `scale_not_verified`), so that the planner knows which codes mean
       "use default grip features" and which mean "warn only".
-- [ ] **Diaz: move hold_detection to 5.0.** Follow the checklist in
-      `docs/route_format.md` ("Moving hold_detection from 4.0 to 5.0"):
-      measured gravity, metric scale, per-hold wall normals and sizes; `null`
-      plus a flag where something can't be measured; no placeholders. Validate
-      the output against `schemas/route.schema.json` in hold_detection's tests.
+- [ ] **Diaz: finish moving hold_detection to 5.0.** It writes 5.0 now, and a
+      calibrated 3D `planner-input` scene passes the planner's checks. Left:
+      the fix that returns unavailable numbers as `null` instead of 0 (on my
+      `simon` branch of hold_detection, for a PR), the four exact copies, and
+      `opening_direction`. Validate the output against
+      `schemas/route.schema.json` in hold_detection's tests.
 - [ ] **Me: move `extract_holds.py` to 5.0** (mesh-processing repo). Add the
       version, `height_reference`, `limitations` and six hold keys (checklist
       in `docs/route_format.md`).
@@ -98,7 +100,8 @@ GIFs, and video.
 * `beta.json`: the cheapest beta and the alternatives. Each move has the limb,
   from/to hold, move type, every cost term, the most loaded contact, technique
   labels with the measured values behind them, and the optimized poses. It
-  also lists the holds that used default grip features, the hold and file
+  also lists the holds that used default grip features and where those came
+  from (`hold_default_sources`: the hold type or `generic`), the hold and file
   warnings (`hold_warnings`, `route_warnings`) and the full config.
 * `moves.txt`: the printed move list, e.g.
   `1. RH to 010 (static, cost 3.2, max load: LH 64%)`. `*` marks holds with

@@ -164,6 +164,7 @@ def write_outputs(model: MoveModel, res: SearchResult, outdir: Path, images: boo
         route=model.route.name, body=model.sk.summary(), search=dict(message=res.message, **res.stats),
         route_warnings=list(model.route.warnings),
         holds_using_defaults=defaults,
+        hold_default_sources={h.id: h.default_source for h in model.route.holds.values() if h.defaults_used},
         hold_warnings={h.id: h.warnings for h in model.route.holds.values() if h.warnings},
         smear_spots={hid: [_r(x) for x in h.position] for hid, h in model.holds.items() if h.is_smear},
         betas=[beta_dict(model, b, labs) for b, labs in zip(res.betas, all_labels)],

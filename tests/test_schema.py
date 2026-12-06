@@ -317,6 +317,126 @@ def test_v5_limitations_and_unexplained_nulls_are_reported() -> None:
     assert any("yellow_v3_holds.009" in w and "edge_depth_m null but flags give no reason" in w for w in warns)
 
 
+def _resolved_v5(d: dict, cfg: PlannerConfig | None = None) -> dict:
+    """
+    Validate a 5.0 route dict and resolve its holds.
+
+    Args:
+        d (dict): route JSON with schema_version 5.0.
+        cfg (PlannerConfig | None): config (defaults if None).
+
+    Returns:
+        dict: resolved holds by id.
+    """
+    model, warns = validate_route_dict(d, "x.json")
+    return route_from_model(model, cfg or PlannerConfig(), "x", warns).holds
+
+
+def _typed(d: dict, hold_id: str, label: str | None, confidence: float | None,
+           source: str | None = "yolo26_rgb_joint_score") -> dict:
+    """
+    Set the hold-type fields of one hold in a route dict.
+
+    Args:
+        d (dict): route JSON, modified in place.
+        hold_id (str): hold to change.
+        label (str | None): hold_type.
+        confidence (float | None): hold_type_confidence.
+        source (str | None): hold_type_source.
+
+    Returns:
+        dict: the same route dict.
+    """
+    hold = next(h for h in d["holds"] if h["id"] == hold_id)
+    hold.update(hold_type=label, hold_type_confidence=confidence, hold_type_source=source)
+    return d
+
+
+NO_GRIP = "yellow_v3_holds.001"  # flagged no_grip_surface: every grip feature is a default
+MEASURED = "yellow_v3_holds.009"  # measured facing, incut -54.11 deg, edge 0.025 m
+
+
+def test_hold_type_picks_defaults_when_grip_features_are_missing() -> None:
+    """
+    A confidently classified hold without grip geometry gets its type's lip depth and incut.
+
+    Returns:
+        None
+    """
+    jug = _resolved_v5(_typed(_yellow_v5(), NO_GRIP, "jug", 0.9))[NO_GRIP]
+    assert jug.edge_depth_m == pytest.approx(0.050)
+    assert jug.incut_deg == pytest.approx(20.0)
+    assert jug.default_source == "jug"
+    assert {"facing", "incut_angle_deg", "edge_depth_m"} <= set(jug.defaults_used)
+    assert tuple(jug.facing) == pytest.approx((0.0, 1.0, 0.0))  # orientation stays generic
+    crimp = _resolved_v5(_typed(_yellow_v5(), NO_GRIP, "crimp", 0.9))[NO_GRIP]
+    assert crimp.edge_depth_m == pytest.approx(0.012)
+    assert crimp.default_source == "crimp"
+
+
+def test_uncertain_or_unknown_type_uses_generic_defaults() -> None:
+    """
+    Low scores, 'unknown', null and labels outside the table keep the generic defaults.
+
+    Returns:
+        None
+    """
+    for label, confidence in (("jug", 0.3), ("unknown", 0.9), (None, None), ("ring", 0.9)):
+        hold = _resolved_v5(_typed(_yellow_v5(), NO_GRIP, label, confidence))[NO_GRIP]
+        assert hold.edge_depth_m == pytest.approx(0.025), label
+        assert hold.incut_deg == pytest.approx(0.0), label
+        assert hold.default_source == "generic", label
+    cfg = PlannerConfig()
+    cfg.holds.type_min_confidence = 0.2
+    assert _resolved_v5(_typed(_yellow_v5(), NO_GRIP, "jug", 0.3), cfg)[NO_GRIP].default_source == "jug"
+
+
+def test_human_hold_type_counts_without_a_score() -> None:
+    """
+    A label set by a person has no classifier score but still picks the type's defaults.
+
+    Returns:
+        None
+    """
+    hold = _resolved_v5(_typed(_yellow_v5(), NO_GRIP, "sloper", None, source="human"))[NO_GRIP]
+    assert hold.incut_deg == pytest.approx(-30.0)
+    assert hold.default_source == "sloper"
+
+
+def test_measured_grip_features_win_over_hold_type() -> None:
+    """
+    The type never overrides a measured grip feature.
+
+    Returns:
+        None
+    """
+    hold = _resolved_v5(_typed(_yellow_v5(), MEASURED, "crimp", 0.95))[MEASURED]
+    assert hold.defaults_used == [] and hold.default_source is None
+    assert hold.incut_deg == pytest.approx(-54.11)
+    assert hold.edge_depth_m == pytest.approx(0.025)
+
+
+def test_hold_detection_hold_uses_type_defaults() -> None:
+    """
+    A hold as hold_detection writes it (no grip metrics, geometry_reliable=false) gets its type's defaults.
+
+    Returns:
+        None
+    """
+    d = _yellow_v5()
+    hold = next(h for h in d["holds"] if h["id"] == MEASURED)
+    hold.update(facing=None, slope_deg=None, incut_angle_deg=None, edge_depth_m=None, two_hands=None,
+                grip_area_m2=None, flags=["grip_surface_metrics_unavailable"], geometry_reliable=False,
+                geometry_status="multi_view", needs_review=True, hold_type="jug", hold_type_confidence=0.87,
+                hold_type_source="yolo26_rgb_joint_score")
+    resolved = _resolved_v5(d)[MEASURED]
+    assert resolved.default_source == "jug"
+    assert resolved.edge_depth_m == pytest.approx(0.050)
+    assert resolved.incut_deg == pytest.approx(20.0)
+    assert "two_hands" in resolved.defaults_used  # footprint rule, not the type
+    assert any("geometry_reliable=false" in w for w in resolved.warnings)
+
+
 def test_4_0_example_is_rejected() -> None:
     """
     The planner does not read hold_detection's 4.0 files; the error points to 5.0.

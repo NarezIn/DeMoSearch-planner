@@ -428,6 +428,8 @@ class Hold:
         is_start, is_top: route role (from start_hold_ids / top_hold_id).
         is_route: whether hands may use it.
         defaults_used: names of features that fell back to defaults.
+        default_source: where those defaults came from: a hold_type label (e.g. "jug")
+            or "generic"; None when every feature was measured.
         warnings: data-quality warnings for this hold.
         is_smear: True for synthetic smear spots on the bare wall.
     """
@@ -449,6 +451,7 @@ class Hold:
     is_top: bool = False
     is_route: bool = True
     defaults_used: list[str] = field(default_factory=list)
+    default_source: str | None = None
     warnings: list[str] = field(default_factory=list)
     is_smear: bool = False
 
@@ -495,12 +498,38 @@ def _incut_from_facing(facing: np.ndarray, normal: np.ndarray) -> float:
     return -math.degrees(math.atan2(float(facing @ nh), float(facing[1])))
 
 
+def _type_default_label(h: HoldModel, defaults: HoldDefaults) -> str | None:
+    """
+    Return the hold_type label whose defaults this hold may use, if any.
+
+    A label counts when it has an entry in defaults.type_defaults and either a
+    person set it (hold_type_source "human") or the classifier score reaches
+    defaults.type_min_confidence. Schema 0.1 holds have no hold_type.
+
+    Args:
+        h (HoldModel): hold from the file (HoldModelV5 for schema 5.0).
+        defaults (HoldDefaults): default values, including the per-type table.
+
+    Returns:
+        str | None: the label (e.g. "jug"), or None to use the generic defaults.
+    """
+    label = getattr(h, "hold_type", None)
+    if label not in defaults.type_defaults:
+        return None
+    if getattr(h, "hold_type_source", None) == "human":
+        return label
+    confidence = getattr(h, "hold_type_confidence", None)
+    return label if confidence is not None and confidence >= defaults.type_min_confidence else None
+
+
 def resolve_hold(h: HoldModel, defaults: HoldDefaults, role_start: bool, role_top: bool) -> Hold:
     """
     Fill missing or unreliable grip features of one hold with defaults.
 
-    In schema 5.0, geometry_reliable=false makes the grip features unreliable
-    and needs_review=true adds a warning.
+    Per feature, the measured value wins; otherwise the hold type's default is
+    used (see _type_default_label), else the generic default. In schema 5.0,
+    geometry_reliable=false makes the grip features unreliable and
+    needs_review=true adds a warning.
 
     Args:
         h (HoldModel): hold from the file (HoldModelV5 for schema 5.0).
@@ -525,6 +554,10 @@ def resolve_hold(h: HoldModel, defaults: HoldDefaults, role_start: bool, role_to
         warns.append("needs_review=true: the writer asks for a person to check this hold")
     normal = np.asarray(h.wall_normal, float)
     normal /= np.linalg.norm(normal)
+    type_label = _type_default_label(h, defaults)
+    # A type entry may give one value only (e.g. from a YAML override); the other stays generic.
+    fallback = {"edge_depth_m": defaults.edge_depth_m, "incut_angle_deg": defaults.incut_angle_deg,
+                **(defaults.type_defaults[type_label] if type_label else {})}
 
     if h.facing is None or unreliable:
         facing = np.asarray(defaults.facing, float)
@@ -540,10 +573,10 @@ def resolve_hold(h: HoldModel, defaults: HoldDefaults, role_start: bool, role_to
     elif measured_incut:
         incut = _incut_from_facing(facing, normal)
     else:
-        incut = float(defaults.incut_angle_deg)
+        incut = float(fallback["incut_angle_deg"])
         used.append("incut_angle_deg")
     if h.edge_depth_m is None or unreliable:
-        depth = float(defaults.edge_depth_m)
+        depth = float(fallback["edge_depth_m"])
         used.append("edge_depth_m")
     else:
         depth = float(h.edge_depth_m)
@@ -552,6 +585,11 @@ def resolve_hold(h: HoldModel, defaults: HoldDefaults, role_start: bool, role_to
         used.append("two_hands")
     else:
         two = bool(h.two_hands)
+    # Only the lip depth and incut come from the type table; facing and two_hands are always generic.
+    if type_label and ("incut_angle_deg" in used or "edge_depth_m" in used):
+        source = type_label
+    else:
+        source = "generic" if used else None
     short = h.id.rsplit(".", 1)[-1] if "." in h.id else h.id[-6:]
     return Hold(
         id=h.id,
@@ -571,6 +609,7 @@ def resolve_hold(h: HoldModel, defaults: HoldDefaults, role_start: bool, role_to
         is_top=role_top,
         is_route=True,
         defaults_used=used,
+        default_source=source,
         warnings=warns,
     )
 

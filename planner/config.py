@@ -39,15 +39,50 @@ class RouteRules:
     max_downclimb_m: float = 0.10
 
 
+def _default_type_defaults() -> dict[str, dict[str, float]]:
+    """
+    Default grip features per hold_type label, used before the generic defaults.
+
+    The labels are the ones hold_detection's classifier outputs. The numbers are
+    rough estimates to tune on real routes; only the lip depth and incut angle
+    depend on the type (the type says nothing about the grip's orientation).
+    Hand capacity factor and cone half-angle that result (generic: 1.18, 31 deg):
+    jug 1.86, 41 deg; volume 1.14, 26 deg; pocket 1.08, 36 deg; pinch 1.00, 31 deg;
+    sloper 0.76, 23.5 deg; crimp 0.68, 31 deg.
+
+    Returns:
+        dict[str, dict[str, float]]: label -> {"edge_depth_m", "incut_angle_deg"}.
+    """
+    return {
+        "jug": {"edge_depth_m": 0.050, "incut_angle_deg": 20.0},
+        "crimp": {"edge_depth_m": 0.012, "incut_angle_deg": 0.0},
+        "pinch": {"edge_depth_m": 0.020, "incut_angle_deg": 0.0},
+        "pocket": {"edge_depth_m": 0.020, "incut_angle_deg": 10.0},
+        "sloper": {"edge_depth_m": 0.020, "incut_angle_deg": -30.0},
+        "volume": {"edge_depth_m": 0.030, "incut_angle_deg": -20.0},
+    }
+
+
 @dataclass
 class HoldDefaults:
-    """Values used when a hold feature is missing or flagged as unreliable."""
+    """
+    Values used when a hold feature is missing or flagged as unreliable.
+
+    Order per feature: the measured value, else the hold type's default
+    (type_defaults), else the generic default below.
+    """
 
     facing: tuple[float, float, float] = (0.0, 1.0, 0.0)  # flat, upward-facing grip surface
     incut_angle_deg: float = 0.0  # neither incut nor sloping
     edge_depth_m: float = 0.025  # medium edge (25 mm)
     # When two_hands is missing: allow a match if the larger footprint side is >= this.
     two_hands_min_width_m: float = 0.12
+    # Per hold_type label: edge_depth_m and incut_angle_deg used instead of the generic
+    # values above. A YAML override replaces the whole table.
+    type_defaults: dict[str, dict[str, float]] = field(default_factory=_default_type_defaults)
+    # hold_type picks the defaults only with at least this classifier score
+    # (hold_detection's own type_min_score). Human labels (hold_type_source "human") always count.
+    type_min_confidence: float = 0.5
     # Flags that mean "grip geometry is not trustworthy, use the defaults above".
     unreliable_flags: tuple[str, ...] = ("no_grip_surface", "grip_surface_metrics_unavailable")
     # Flags that are only reported as warnings (measured values are still used).

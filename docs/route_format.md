@@ -6,12 +6,13 @@ Two programs write these files:
 | Writer | Repo | Input | Writes today |
 |---|---|---|---|
 | `extract_holds.py` | DeMoSearch-mesh-processing | a textured mesh scan of the wall | 0.1 |
-| hold_detection | Diaz's service | photos: COLMAP reconstruction + YOLO detections | 4.0 |
+| hold_detection | Diaz's service | photos: COLMAP reconstruction + YOLO detections | 5.0 (4.0 before) |
 
 Schema 5.0 merges the two formats. It keeps every piece of information either
-one has, but each quantity the planner uses gets exactly one field. Both
-writers should switch to 5.0. Until then the planner also reads 0.1, so the
-existing wallC scans keep working. It does not read 4.0 files.
+one has, but each quantity the planner uses gets exactly one field.
+hold_detection writes 5.0, and `extract_holds.py` should switch too. Until
+then the planner also reads 0.1, so the existing wallC scans keep working. It
+does not read 4.0 files.
 
 The authoritative definition is `planner/schema.py` (Pydantic models).
 `schemas/route.schema.json` is generated from it with `python -m planner.schema`.
@@ -116,7 +117,7 @@ changed its output.
 | `edge_depth_m` | number | yes | m | usable lip depth (0 to 0.3) |
 | `two_hands` | bool | yes | | whether both hands fit, which allows a match |
 | `grip_area_m2` | number | yes | m^2 | grippable area (not used yet) |
-| `hold_type` | string | yes | | classifier label, e.g. `jug`, `crimp`. `null` or `unknown` means not classified. Read but not used yet (see [open questions](#open-questions)). |
+| `hold_type` | string | yes | | classifier label: `crimp`, `jug`, `pinch`, `pocket`, `sloper` or `volume` from hold_detection. `null` or `unknown` means not classified. Chooses the default grip features when they are missing (see [Missing or unreliable data](#missing-or-unreliable-data)). |
 | `hold_type_confidence` | number | yes | 0 to 1 | classifier score for `hold_type` |
 | `mean_color` | [r, g, b] | no | 0 to 255 | for plots |
 | `is_start`, `is_top` | bool | no | | informational; `start_hold_ids` and `top_hold_id` win |
@@ -143,8 +144,8 @@ All are optional, and the planner ignores them.
 | `position_2d_normalized`, `size_2d_normalized` | 4.0 | box center and size in the reference image, 0 to 1 |
 | `position_3d`, `height_3d`, `wall_normal_reconstruction` | 4.0 | position, height and wall normal in the reconstruction frame (`wall.coordinate_frame`, reconstruction units). `wall.reconstruction_to_glb` maps them to `position` and `wall_normal`. |
 | `size_3d_m`, `aabb_volume_m3`, `volume_m3` | 4.0 | axis-aligned box size and volume. They are not the same as the wall-aligned `footprint_m` and `protrusion_m`. |
-| `surface_normal` | 4.0 | meaning not agreed yet (see [open questions](#open-questions)) |
-| `opening_direction` | 4.0 | coarse direction of the grip opening; should agree with `facing` |
+| `surface_normal` | 4.0 | meaning not agreed yet; hold_detection always writes `null` (see [open questions](#open-questions)) |
+| `opening_direction` | 4.0 | coarse direction of the grip opening; should agree with `facing`. hold_detection writes `unknown` unless a person sets it. |
 | `type_candidates` | 4.0 | all classifier proposals with their scores |
 | `color_group_id`, `route_ids` | 4.0 | color grouping and route membership |
 | `mesh_correspondence` | 4.0 | link to the nearest mesh vertex, with its distance |
@@ -157,11 +158,16 @@ All are optional, and the planner ignores them.
 | `position_glb` | `position` (same frame) |
 | `position_3d_m` | `position_3d` times `wall.scale_m_per_unit` |
 | `height_from_wall_bottom` | `height_m` |
-| `color_rgb` | `mean_color` |
 | `is_finish` | `is_top` |
 
 If a writer still writes them, the planner ignores them and lists them as
-unknown fields.
+unknown fields. hold_detection still writes them; the mobile app places its
+3D markers with `position_glb`. Whether 5.0 should accept these copies is
+not decided yet.
+
+`color_rgb` is listed as unknown too, but it is not a copy: hold_detection
+writes the first observation's median color there, while `mean_color` is the
+mean over all mask pixels.
 
 ## Flags and limitations
 
@@ -190,12 +196,48 @@ A hold's grip features fall back to defaults (`config.holds`) when:
 * `geometry_reliable` is `false`, or
 * `unreliable_above_height_m` is set and the hold is higher than that.
 
-| Feature | Default | Effect |
+For each grip feature the planner then takes, in order:
+
+1. the measured value, when none of the rules above applies;
+2. the hold type's default, when `hold_type` is in the table below and either
+   `hold_type_source` is `human` or `hold_type_confidence` is at least
+   `type_min_confidence` (default 0.5, hold_detection's own `type_min_score`);
+3. the generic default.
+
+| Feature | Generic default | Effect |
 |---|---|---|
 | `facing` | +Y (flat top) | force cone points straight up |
 | `incut_angle_deg` | 0 | neither incut nor sloping |
 | `edge_depth_m` | 0.025 m | medium edge |
 | `two_hands` | footprint width >= 0.12 m | match allowed on wide holds |
+
+The type changes only the lip depth and the incut. `facing` and `two_hands`
+always use the generic rule, because the type says nothing about the grip's
+orientation, and the footprint is measured. The values are rough estimates
+(`type_defaults` in `planner/config.py`) to tune on real routes:
+
+| `hold_type` | `edge_depth_m` | `incut_angle_deg` | Hand capacity factor | Cone half-angle |
+|---|---|---|---|---|
+| `jug` | 0.050 | +20 | 1.86 | 41° |
+| *(generic)* | 0.025 | 0 | 1.18 | 31° |
+| `volume` | 0.030 | −20 | 1.14 | 26° |
+| `pocket` | 0.020 | +10 | 1.08 | 36° |
+| `pinch` | 0.020 | 0 | 1.00 | 31° |
+| `sloper` | 0.020 | −30 | 0.76 | 23.5° |
+| `crimp` | 0.012 | 0 | 0.68 | 31° |
+
+The last two columns follow from the formulas in
+[How the planner uses each feature](#how-the-planner-uses-each-feature) with the
+default `mu_hand`, `incut_gain` and `sloper_gain`.
+
+A measured value always wins over the type. The format checks only show that a
+measurement is self-consistent, not that it is right. The wallC scans, for
+example, measure every hold with grip geometry as a strong sloper (incut −30°
+to −58°), even holds a person noted as jugs or footholds. They are LiDAR scans,
+and the scanner can't see behind a hold's lip, so the space for the hand is
+filled in. They don't come from our pipeline (SAM 3 and COLMAP). Once our own
+pipeline produces 3D meshes, compare a few holds with tape measurements to see
+whether its measurements can be trusted.
 
 Flags in `warning_flags` (default `points_behind_wall`), `needs_review: true`,
 and every code in `limitations` are reported, but the measured values are
@@ -203,8 +245,10 @@ still used. In 5.0 files the planner also warns when a grip feature is
 `null` and the hold's `flags` is empty.
 
 The output marks every hold that used defaults: `holds_using_defaults` in
-`beta.json`, `*` in the move list, and an orange edge in the images. Hold
-warnings are in `hold_warnings`, and file warnings in `route_warnings`.
+`beta.json`, `*` in the move list, and an orange edge in the images.
+`hold_default_sources` in `beta.json` says where each hold's defaults came
+from: its `hold_type` (e.g. `jug`) or `generic`. Hold warnings are in
+`hold_warnings`, and file warnings in `route_warnings`.
 
 ## How the planner uses each feature
 
@@ -218,9 +262,10 @@ warnings are in `hold_warnings`, and file warnings in `route_warnings`.
 * **Wall surface**: fitted through `position - 0.5*protrusion*wall_normal` and the
   slopes implied by `wall_normal` (quadratic in wall coordinates). It keeps the
   body in front of the wall and places smear spots.
-* **Hold type**: read but not used. Whether `hold_type` should choose the
-  defaults when grip features are missing (for example, a jug gets a deep lip)
-  is not decided yet.
+* **Hold type**: chooses the lip depth and incut defaults when those grip
+  features are missing or unreliable (see
+  [Missing or unreliable data](#missing-or-unreliable-data)). It never
+  overrides a measured value.
 
 ## Example
 
@@ -264,8 +309,8 @@ One hold from the wallC yellow scan, written as 5.0:
 | Version | Written by | Planner |
 |---|---|---|
 | 0.1 | `extract_holds.py`, today | read |
-| 4.0 | hold_detection, today | rejected: the message asks for 5.0 |
-| 5.0 | both, once updated | read |
+| 4.0 | hold_detection, before it moved to 5.0 | rejected: the message asks for 5.0 |
+| 5.0 | hold_detection; `extract_holds.py` once updated | read |
 
 A 0.1 file is a 5.0 file without `height_reference`, `limitations`,
 `hold_type`, `hold_type_confidence`, `hold_type_source`, `geometry_reliable`,
@@ -284,7 +329,17 @@ The version is `5.0` so that it sorts after both 0.1 and 4.0.
 
 ### Moving hold_detection from 4.0 to 5.0
 
+hold_detection now writes 5.0 with per-hold wall normals, a metric scale from
+a measured reference length (`scripts/calibrate_planner_scene.py`), and `null`
+plus `grip_surface_metrics_unavailable` for the grip features it can't
+measure. A calibrated 3D `planner-input` scene passes the planner's checks.
+Still open: the four copies below, and `opening_direction` is always
+`unknown`.
+
 * Write `"schema_version": "5.0"`.
+* Return unavailable numbers as `null` in every response, including
+  `planner-input`, never as 0. (An API change briefly sent zeros with a
+  `zero_filled_fields` list, which the planner can't tell from measurements.)
 * Replace placeholders with measurements, or with `null` plus a flag (rule 2).
   In the 4.0 example (`input/diaz_example.json`) these look like
   placeholders: every hold has `wall_angle_deg` 0 and `wall_normal` [0, 0, 1];
@@ -297,7 +352,8 @@ The version is `5.0` so that it sorts after both 0.1 and 4.0.
   `calibrated` in one place and `gravity_not_estimated` in
   `wall.reconstruction.limitations`. Put every limitation that affects the
   planning fields in the top-level `limitations`.
-* Leave out the five exact copies.
+* Leave out the four exact copies (not decided yet, because the mobile app
+  uses `position_glb`; see [Not in 5.0](#not-in-50-exact-copies)).
 * Keep `position` in the GLB frame, as now, with +Y up.
 * Keep `hold_type`, and make `opening_direction` agree with `facing`.
 
@@ -314,7 +370,15 @@ The planner rejects a file with a version it doesn't know rather than guessing.
 ## Open questions
 
 1. **`surface_normal`**: if it is the grip-surface normal, it is the same as
-   `facing` and should be dropped. If not, what does it measure?
-2. **`hold_type` labels**: which labels can hold_detection output? The planner
-   needs the list before it can use `hold_type` for default grip features.
-3. **`opening_direction` values**: which values, and in which frame?
+   `facing` and should be dropped. If not, what does it measure? hold_detection
+   always writes `null` today, so the planner loses nothing by ignoring it.
+2. **`opening_direction` values**: which values, and in which frame?
+   hold_detection writes `unknown` unless a person annotates the hold (its docs
+   show `"down"`); there is no agreed list yet.
+3. **The four exact copies**: whether 5.0 should accept `position_glb`,
+   `position_3d_m`, `height_from_wall_bottom` and `is_finish` (see
+   [Not in 5.0](#not-in-50-exact-copies)).
+
+Answered: hold_detection's `hold_type` labels are `crimp`, `jug`, `pinch`,
+`pocket`, `sloper`, `volume` and `unknown`. They choose the default grip
+features (see [Missing or unreliable data](#missing-or-unreliable-data)).
