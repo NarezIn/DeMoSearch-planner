@@ -1,44 +1,53 @@
 # DeMoSearch planner
 
-## To do with Diaz (route format and hold_detection)
+## To do
 
-The route format is the only interface between the planner and the two
-programs that write route files. The draft spec is schema 5.0 in
-`docs/route_format.md`.
-
-- [ ] **Check and agree on schema 5.0 together.** Go through
-      `docs/route_format.md`: the three groups of fields (planning, quality,
-      source), the five 4.0 fields left out as exact copies, the rule
-      "measured or null, never a placeholder", and the version string `5.0`.
-      Any change goes into `planner/schema.py` and the doc, followed by
-      `python -m planner.schema`.
-- [ ] **Answer the open questions** at the end of `docs/route_format.md`: what
-      `surface_normal` means, the values of `opening_direction`, and whether
-      5.0 accepts the four exact copies hold_detection still writes. (The
-      `hold_type` labels are answered; they now choose the default grip features.)
-- [ ] **Agree on the flag and limitation codes** (for example
-      `scale_not_verified`), so that the planner knows which codes mean
-      "use default grip features" and which mean "warn only".
-- [ ] **Diaz: finish moving hold_detection to 5.0.** It writes 5.0 now, and a
-      calibrated 3D `planner-input` scene passes the planner's checks. Left:
-      the fix that returns unavailable numbers as `null` instead of 0 (on my
-      `simon` branch of hold_detection, for a PR), the four exact copies, and
-      `opening_direction`. Validate the output against
-      `schemas/route.schema.json` in hold_detection's tests.
-- [ ] **Me: move `extract_holds.py` to 5.0** (mesh-processing repo). Add the
-      version, `height_reference`, `limitations` and six hold keys (checklist
-      in `docs/route_format.md`).
 - [ ] **Check on real routes.** Get at least 3 complete real routes as 5.0 files
       and load each one in the planner, which runs every check in the spec.
       Compare a few hold heights with tape measurements; they should agree
       within a few cm. (We have wallC yellow and wallC blue, both 0.1, so a
-      third route is needed.)
+      third route is needed. hold_detection's 3D pipeline will supply 5.0
+      scenes once its scale and up calibration is in place.)
+- [ ] **Review how smears are chosen.** At each foot move the search proposes
+      smear spots on the bare wall near the ideal foot position, next to the
+      real footholds, and scores every option by the pose solve: joint effort,
+      contact loads, slip risk and awkwardness. A smear has lower friction
+      (`mu_smear` 0.8) and half a toe's capacity (`smear_capacity_frac`), so
+      it wins only when staying on a hold forces a stretched or twisted pose,
+      and on steep overhangs slip risk usually rules it out. Worth checking:
+      whether this picks smears where a climber would, the fixed friction,
+      and that smear spots lie on a wall surface fitted through the holds,
+      which ignores volumes and wall features.
+- [ ] **Volumes.** hold_detection marks them `object_kind: volume`, and a
+      climber can select them, but the planner treats a volume as one contact
+      point at its centre with sloper-like type defaults. Fine for small
+      volumes, wrong for big ones, which offer many hand and foot positions.
+- [ ] **Structured start position in `beta.json`.** Each move names its
+      target by the full hold ID (`to_hold`), but the start is only the string
+      `start.state`, e.g. `LH 005 RH 005 LF 002 RF 001`, made of short labels
+      (the part after the last dot, else the last 6 characters). A client
+      cannot map those back to holds reliably. Add the start contacts with
+      full IDs, e.g. `"contacts": {"LH": "<id>", "RH": "<id>", "LF": "<id>",
+      "RF": null}`, with smear spots by their smear ID. The demo web app needs
+      it to draw the start.
+
+## Settled with Diaz
+
+- Schema 5.0 in `docs/route_format.md`: the three groups of fields, the 4.0
+  copies, "measured or null, never a placeholder", and the version string.
+- The open questions at the end of `docs/route_format.md`.
+- The flag and limitation codes.
+- hold_detection writes 5.0 and returns unavailable numbers as `null`
+  (hold_detection pull request #2).
+- `extract_holds.py` moved into hold_detection as
+  `hold_detection.scene.extract_holds` (2026-12-06); the mesh-processing
+  repository is retired.
 
 ## About
 
 Plans personalized bouldering beta: given a route JSON (holds with 3D
-positions and grip features, written by `extract_holds.py` in the
-mesh-processing repo or by hold_detection; see `docs/route_format.md`) and a
+positions and grip features, written by hold_detection's 3D pipeline or its
+`extract_holds` module; see `docs/route_format.md`) and a
 climber's body profile, it searches for the cheapest sequence of moves with
 A* and a physics-based cost, and draws it as a stick figure with the
 climber's proportions.
