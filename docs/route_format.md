@@ -341,17 +341,12 @@ Still open: the four copies below, and `opening_direction` is always
   `planner-input`, never as 0. (An API change briefly sent zeros with a
   `zero_filled_fields` list, which the planner can't tell from measurements.)
 * Replace placeholders with measurements, or with `null` plus a flag (rule 2).
-  In the 4.0 example (`input/diaz_example.json`) these look like
-  placeholders: every hold has `wall_angle_deg` 0 and `wall_normal` [0, 0, 1];
-  every hold has the same `footprint_m` (0.0908 x 0.0908) and `protrusion_m`
-  (0.0625); `size_3d_m` depth and `aabb_volume_m3` are 0; and
-  `scale_m_per_unit` is 0.5 with `scale_reference` null.
 * Measure `wall_normal` per hold, and the scale against a known length. If the
   scale can't be checked, add `scale_not_verified` to `limitations`.
-* Make `wall.up_orientation` and the limitations agree. The example says
-  `calibrated` in one place and `gravity_not_estimated` in
-  `wall.reconstruction.limitations`. Put every limitation that affects the
-  planning fields in the top-level `limitations`.
+* Make `wall.up_orientation` and the limitations agree: not `calibrated` in
+  one place and `gravity_not_estimated` in `wall.reconstruction.limitations`.
+  Put every limitation that affects the planning fields in the top-level
+  `limitations`.
 * Leave out the four exact copies (not decided yet, because the mobile app
   uses `position_glb`; see [Not in 5.0](#not-in-50-exact-copies)).
 * Keep `position` in the GLB frame, as now, with +Y up.
