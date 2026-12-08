@@ -5,9 +5,44 @@
 - [ ] **Check on real routes.** Get at least 3 complete real routes as 5.0 files
       and load each one in the planner, which runs every check in the spec.
       Compare a few hold heights with tape measurements; they should agree
-      within a few cm. (We have wallC yellow and wallC blue, both 0.1, so a
-      third route is needed. hold_detection's 3D pipeline will supply 5.0
-      scenes once its scale and up calibration is in place.)
+      within a few cm. Status on 2026-12-07: hold_detection's calibrated 3D
+      pipeline gave four 5.0 routes (`input/route_*.json`: wallC blue, green
+      and yellow, wallA black), and all four load. hold_detection reports
+      their heights within about 3 cm of the Polycam scans on wall C and
+      about 6 cm (max 19) on wall A, but matched hold by hold, wall C is
+      about 10% smaller than the Polycam scan; the planner now corrects that
+      (see "Wall scale"). wallA black has no feasible start (its
+      start is tape on a side wall); it is set aside for now. With the HTTP
+      API's settings (informed heuristic, 1 beta, now 500 states), the
+      scale correction, the hold rules and `dynamic_penalty` 20 of
+      2026-12-08, all three wallC routes reach the top: yellow and green
+      all static, blue with one double dyno from the start to ring 2
+      (climbers do that there). Results in `results/wallC_2026-12-08_final/`
+      (see "Climbing style").
+- [ ] **Load routes by hold_detection's API contract.** Build route loading
+      against the contract, not against the sample files, and regenerate
+      `schemas/route.schema.json` to match it. The contract is
+      `FrontalPlannerInput` in hold_detection's
+      `src/hold_detection/api_contract.py` and `docs/openapi.json` (endpoint
+      `POST /api/v1/analyses/{3d id}/frontal-planner-input`).
+      * The planner reads only `scene` (schema 5.0, units meters, up axis Y).
+        `observations`, `frontal_camera`, `hold_map`,
+        `unmatched_frontal_hold_ids` and `calibration` are for the app and for
+        debugging.
+      * `hold.position` is in the upright GLB frame (meters, Y up), and
+        `height_m = position[1] - wall_bottom_height`.
+      * The contract allows extra fields: read what the planner needs and
+        tolerate the rest.
+      * Handle null grip fields (flags `grip_surface_metrics_unavailable` and
+        `no_grip_surface`), wall normals that vary within a route (the curved
+        wall C), holds on another wall face, 80-94 cm volumes picked as holds,
+        and picked tape marks. The wallA black start is tape on the right side
+        wall, with a sideways normal: decide how the planner treats holds on
+        another wall face.
+      * Test files: hold_detection's `runs/calibrated/api_run/*.json` (full
+        responses; use `.scene`) and `runs/calibrated/<wall>/route_*.json`
+        (bare scenes, copied to `input/`). The bare scenes are 2-6 MB, mostly
+        `observations`; drop those in test fixtures.
 - [ ] **Review how smears are chosen.** At each foot move the search proposes
       smear spots on the bare wall near the ideal foot position, next to the
       real footholds, and scores every option by the pose solve: joint effort,
@@ -22,14 +57,33 @@
       climber can select them, but the planner treats a volume as one contact
       point at its centre with sloper-like type defaults. Fine for small
       volumes, wrong for big ones, which offer many hand and foot positions.
-- [ ] **Structured start position in `beta.json`.** Each move names its
-      target by the full hold ID (`to_hold`), but the start is only the string
-      `start.state`, e.g. `LH 005 RH 005 LF 002 RF 001`, made of short labels
-      (the part after the last dot, else the last 6 characters). A client
-      cannot map those back to holds reliably. Add the start contacts with
-      full IDs, e.g. `"contacts": {"LH": "<id>", "RH": "<id>", "LF": "<id>",
-      "RF": null}`, with smear spots by their smear ID. The demo web app needs
-      it to draw the start.
+- [ ] **Move elegance (later).** The cost already rewards low joint effort,
+      low contact loads, joints away from their limits, short reaches, little
+      torso travel and static over dynamic moves. Candidate terms for
+      elegance: joint-angle change between consecutive poses (flow), hips
+      close to the wall, share of the weight on the feet (body tension), and
+      the center of mass's margin inside the support. Adding a term is a few
+      lines in `statics.py`/`moves.py`; choosing weights needs betas judged by
+      climbers. Output the metrics in `beta.json` first, then weigh them.
+- [ ] **Measured grip features (hold_detection).** hold_detection measures
+      grip features on the mesh but exports `geometry_reliable: false` for
+      every hold, so the planner uses type or size defaults everywhere
+      (see "Hold rules"). Ask hold_detection to set
+      it true for holds measured on the mesh without warning flags.
+- [ ] **Wall scale: tape-measure wall C's bolt spacing.** The planner
+      corrects hold_detection's scale itself (see "Wall scale") with a
+      spacing of 0.1694 m fitted to the Polycam scan. Replace it with a tape
+      measurement in `holds.bolt_grid_spacing_m`.
+- [ ] **Tune on the reference betas.** The yellow and green references touch
+      every hold on purpose, which a climber does not need to do, so their
+      move count (13-15 against the planner's 6) is not a target. Use them to
+      check that the model accepts each move, and blue (the moves actually
+      climbed) for move choices. Hand travel (`moves.w_travel`, off) would
+      push the planner toward touching every hold; leave it off unless
+      overlong reaches show up (see "Reference betas").
+- [ ] **Double dyno to two holds.** A double dyno now lands both hands on one
+      two-hand hold. Both hands catching two different holds is not
+      generated yet.
 
 ## Settled with Diaz
 
@@ -65,6 +119,7 @@ python -m pytest -m "not slow"        # fast tests only
 
 Useful CLI options: `--budget N` (max states expanded), `--alternatives K`,
 `--heuristic admissible|informed`, `--heuristic-weight W`, `--workers N`,
+`--style static|dynamic` (climbing style; see "Dynamic moves"),
 `--unreliable-above M` (grip features of holds above M meters fall back to defaults),
 `--config my.yaml` (override any value in `planner/config.py`),
 `--format gif|mp4`, `--no-images`, `--no-animation`.
@@ -88,8 +143,10 @@ network, use a reachable address and bind the service to that interface.
 
 1. Send `POST /plans` with `{"scene": scene}`, where `scene` is the metric,
    Y-up route scene from `planner-input`. Include one or two start holds and a
-   finish. Optionally supply a `body` profile and a search `budget`. The
-   default is the demo body profile and 100 search states.
+   finish. Optionally supply a `body` profile, a search `budget` and a
+   climbing `style`. The defaults are the demo body profile, 500 search states
+   (also the maximum) and `"static"`; `"dynamic"` makes the beta dyno whenever it
+   can, for a demo (see "Dynamic moves").
 2. Save the `status_url` from the HTTP 202 response. Poll it about once per
    second until `succeeded`, `no_route`, or `failed`.
 3. On success, `beta` contains the same data as the CLI's `beta.json`. Use
@@ -98,17 +155,24 @@ network, use a reachable address and bind the service to that interface.
    `beta.search.message` and any available `beta.best_partial`.
    On HTTP 422, check calibration and the selected hold IDs.
 
-The worker runs one search at a time. The default timeout is 300 seconds,
-configurable with `PLANNER_TIMEOUT_S`. A full queue returns HTTP 429 with
+The worker runs one search at a time, with the CLI's settings for
+`--heuristic informed --alternatives 1` and the CLI's default number of worker
+processes (CPU count - 1, at most 14; set `PLANNER_WORKERS` to change it). The
+default timeout is 600 seconds, configurable with `PLANNER_TIMEOUT_S`; a job
+that runs out of time is stopped with all its worker processes. A full queue returns HTTP 429 with
 `Retry-After`. Use `PLANNER_API_ROOT` to change job storage. Finished results
 remain available after restart. The existing CLI also supports rendering images,
 GIFs, and video.
 
 ## Outputs (per climber, under `OUT/<route>/<climber>/`)
 
-* `beta.json`: the cheapest beta and the alternatives. Each move has the limb,
+* `beta.json` (`format_version` 1.1): the cheapest beta and the alternatives.
+  The start and every move give each limb's hold by its full ID
+  (`start.contacts`, `moves[].contacts_after`: `{"hold_id", "kind"}` or null
+  for a free limb). Each move has the limb,
   from/to hold, move type, every cost term, the most loaded contact, technique
-  labels with the measured values behind them, and the optimized poses. It
+  labels with the measured values behind them, and the optimized poses (40
+  named 3D joint points each; `stick_figure_segments` lists the bones). It
   also lists the holds that used default grip features and where those came
   from (`hold_default_sources`: the hold type or `generic`), the hold and file
   warnings (`hold_warnings`, `route_warnings`) and the full config.
@@ -126,7 +190,7 @@ GIFs, and video.
 |---|---|
 | `schema.py` | route format (Pydantic), validation, defaults for missing features; `python -m planner.schema` regenerates `schemas/route.schema.json` |
 | `body.py` | body profile, segment lengths and masses (de Leva 1996), kinematic chain with analytic Jacobians, joint limits, strength-derived torque and force limits |
-| `wall.py` | wall surface fitted through the holds, force cones and capacities of hand/toe/heel/smear contacts |
+| `wall.py` | wall surface fitted through the holds (one surface per wall face), force cones and capacities of hand/toe/heel/smear contacts |
 | `statics.py` | least-effort pose: joint angles and contact forces optimized together (SLSQP) under equilibrium, friction-cone, wall and joint-limit constraints |
 | `moves.py` | states, neighbor generation, transition costs per move type, heuristics |
 | `search.py` | lazy A* with k-best alternatives and a parallel edge evaluator |
@@ -134,8 +198,119 @@ GIFs, and video.
 | `viz.py` | state images, animations, two-climber comparison |
 | `config.py` | every weight and threshold, with comments; YAML overrides |
 | `cli.py` | command line |
+| `reference.py` | reads a beta written by a person (reference beta) and replays it with the planner's model |
 
 The route format is documented in `docs/route_format.md`.
+
+## Reference betas
+
+A reference beta is a route's beta written by a person, to compare with the
+planner's beta and, later, to tune the cost weights on. The format is the one
+of `results/wallC_2026-12-07/static/route_blue_v5/correct_betas/blue_v5_correct_beta.json`;
+the fields the planner reads are in `planner/reference.py`'s docstring.
+
+```bash
+python -m planner.reference input/route_blue_v5.json REFERENCE.json --body bodies/me.json [--beta beta.json]
+```
+
+It replays the reference move by move with the planner's model and prints each
+move's type and cost as the search would cost it, or why the model rejects it
+(out of reach, a position that cannot be held, a jump that needs too much
+strength). Steps that change several limbs are split into planner moves:
+setup foot moves first, then the named limb, then other changes such as a foot
+coming off to flag. A rejected move points at the model or its inputs (scale,
+grip defaults), an accepted reference that costs less than the planner's beta
+at the search. With `--beta` it also counts how many of the reference's
+placements (limb to hold) the planner's beta repeats in the same order.
+
+### What the wallC references showed (2026-12-07)
+
+Static style, informed, 300 states, scale corrected, straight arms on:
+
+| Route | Reference | Rejected by the model | Planner's beta | Placements repeated |
+|---|---|---|---|---|
+| yellow | 14 moves, cost 82.9 | 1 (reach pose at 85% shoulder torque, starting-pose dependent) | 6 moves, 37.7 | 3 of 13 |
+| green | 15 moves, cost 80.7 | 0 | 6 moves, 40.3 | 3 of 14 |
+| blue | 7 steps | 2 catches over grip capacity (generic 25 mm edges) | none in 300 states | - |
+
+* The yellow and green references touch every hold on purpose (the climber
+  says this is not needed), so fewer moves in the planner's beta is not
+  wrong in itself. Per move the costs are alike (about 6). The references use nearly every
+  hold and move the feet often; the planner skips holds. Every additive term
+  (moves, mid and end pose costs, stretch, shift) is larger for the green
+  reference than for the planner's beta, so no reweighting of them prefers
+  the reference. Peak loads per move are alike too (about 0.8 at most in both),
+  so a convex "over comfort" load term does not separate them either.
+* Hand travel does: the planner moves a hand 0.6-1.5 m per move, the
+  references 0.2-0.9 m. With `moves.w_travel` (cost w * distance^2), the
+  references cost less than the planner's current betas from w = 19 (green)
+  and 23 (yellow). At w = 20 the search no longer reaches the top in 300
+  states: the heuristic does not count travel, and human-like betas are 13-15
+  moves long.
+* Hold types from the classifier's candidates (majority vote when
+  `hold_type` is "unknown") made green open with a double dyno and rejected
+  two yellow reference moves on slopers: not used.
+
+## Hold rules
+
+Added on 2026-12-08 after checking the wallC betas against the route photos
+(`input/route_*.png`), where the planner treated a 37x24 cm flake like a 7x6
+cm chip, put a hand and a heel on one 16x12 cm jug, and kept a "heel hook"
+1.5 m below the hands.
+
+* **Grip depth from hold size.** When a hold has no trustworthy measured lip
+  depth and no confident type, the depth is `size_depth_frac` (0.25) times
+  the smaller side of its footprint (`footprint_m` in the route file, at the
+  corrected scale), kept within 10-50 mm: a 7x6 cm chip gets 15 mm (hand
+  capacity 0.81x the 20 mm edge), a 13x12 cm jug 30 mm (1.36x), holds of 20
+  cm or more 50 mm (1.6x, the cap). The order is: measured, hold type, size,
+  generic 25 mm. `hold_default_sources` says `size` for these holds. The
+  incut stays generic (0): size says nothing about slopers.
+* **Two hands from size** when the grip geometry is unreliable (larger side
+  at least 12 cm), not hold_detection's `two_hands`, which marks 7x6 cm chips
+  as two-hand holds.
+* **A hand and a foot share a hold** only if its larger side is at least
+  `rules.hand_foot_share_min_m` (20 cm).
+* **Heel hooks stay near hip height.** Every pose with a heel hook keeps the
+  heel at most 15 cm below that leg's hip (`search.heel_min_above_hip_m`, a
+  constraint of the pose solve); before, only the hold had to be that high
+  when the heel went on. A heel may turn into a toe on the same hold (rock
+  over onto it).
+* **The top hold always takes two hands**, whatever its size: the climb ends
+  with a match.
+
+Side effect: with holds up to 1.6x the 20 mm edge, catches that failed on the
+generic 25 mm edges now pass, so jumps got easy: with `dynamic_penalty` 5,
+wallC yellow ended with a double dyno to the top. The penalty is now 20 (see
+"Climbing style"). Jumps are not limited further: blue's jump from the start
+to ring 2 is one climbers do. Replaying the blue reference still rejects the
+one-hand hang on ring 1 after the climber's jump (104% of grip capacity) and
+the deadpoint catch on the top (95%); the climber's 20 mm hang
+(`max_hang_20mm_added_kg`) is not measured yet.
+
+## Straight arms at rest
+
+Climbers hang on straight arms between moves and bend them only to move:
+held on bent arms the biceps tire fast. The pose cost adds
+`w_bent_arm * sum (elbow bend / bent_arm_ref_deg)^2` over the hands on holds,
+only in poses held between moves (no limb reaching). With it, the median
+elbow bend in the wallC reference poses drops from 130 deg (yellow), 45
+(green) and 8 (blue) to 2-5 deg, at almost no cost elsewhere.
+
+## Wall scale
+
+hold_detection scales its scene from the wall's bolt grid, assuming 15.24 cm
+(6 in) between bolts. Matched hold by hold with the Polycam LiDAR scan, wall
+C (grid type `horizontal_rows`) comes out 0.900x real size (22 holds, 3 cm
+mean residual), so the climber looked 11% too big. Instead of shrinking the
+body (gravity, strength and the fixed thresholds in meters would not shrink
+with it), the planner scales the scene: `holds.bolt_grid_spacing_m` gives the
+real spacing per grid type, and every hold position (about the wall's bottom),
+height, protrusion, footprint and measured edge depth is multiplied by
+real / assumed spacing. Physics runs in true meters; positions in beta.json
+are mapped back (`Route.to_scene`) so they still fit `wall_upright.glb`, and
+`scene_scale` records the factor. The route warnings say when it applies.
+Grid types not in the table (wall A's diagonal grid) are left as they are.
 
 ## Search heuristics
 
@@ -148,3 +323,72 @@ The route format is documented in `docs/route_format.md`.
   typical move cost calibrated on the start pose. It finds betas in tens of
   states instead of thousands, but the result is not guaranteed to be the
   cheapest.
+* With `informed`, progress blends the higher hand's height with the body's
+  height (center of mass of the optimized pose, `informed_com_weight` 0.5), so
+  moves that bring the body up count as progress, not only hand moves.
+
+## Wall faces
+
+The route file has no wall mesh, so the planner fits a smooth surface
+through the holds (their wall points and wall normals) to keep the body in
+front of the wall and to place smear spots. Holds whose wall normals point
+in clearly different directions (more than `wall.face_split_deg`, 30°, apart)
+are split into faces, e.g. the two sides of an arete on wallC yellow, and
+each face gets its own surface (curved with at least 6 holds, else a plane).
+Faces that stick out are joined by a smooth maximum, inside corners by a
+smooth minimum, and each face fades out beyond 0.3 m from its holds. On
+wallC yellow (9 holds on the left face, 4 on the right) one surface missed
+the holds' wall points by up to 6.5 cm and its normals were off by 29°
+(median); two faces miss by at most 2.3 cm, with normals off by 11° (median).
+
+## Dynamic moves
+
+Dynamic moves are tried only when no static move reaches the hold:
+
+| `move_type` | What happens |
+|---|---|
+| `deadpoint` | one hand catches the hold; every other limb stays on |
+| `dyno` | one hand catches; the other hand lets go (it grabs again later); the feet stay on |
+| `dyno_cut` | one hand catches; the other hand stays; the feet cut loose |
+| `full_dyno` | one hand catches alone; the other hand and the feet come off |
+| `double_dyno` | both hands catch one two-hand hold; the feet stay on if they can, else cut |
+
+After a `dyno` or `full_dyno` the free hand grabs a hold before the other
+hand moves again.
+
+### Climbing style
+
+`rules.style` (CLI `--style`, API `style`) sets how readily a beta dynos.
+Dynamic moves are still generated only for holds no static move reaches
+(usually by skipping a hold); the style sets what they cost:
+
+* `static` (default): the cost is multiplied by `dynamic_multiplier` (2.5)
+  and every dynamic move adds `dynamic_penalty` (20, about four static
+  moves), so a beta dynos only where static climbing is impossible or costs
+  much more.
+* `dynamic`: `dynamic_style_multiplier` (1.0) and no penalty, so the beta
+  dynos past holds whenever it can. Meant for showing dynos in the demo.
+
+Costs of the two styles are not comparable. `static` on 2026-12-08 (wallC,
+informed heuristic, 500 states, 1 beta, 14 workers, scale correction and hold
+rules; results in `results/wallC_2026-12-08_final/`); `dynamic` on 2026-12-07,
+before the hold rules (`results/wallC_2026-12-07/`):
+
+| Route | `static` | `dynamic` (2026-12-07) |
+|---|---|---|
+| yellow | all static, 6 moves; 361 states, 214 s | opens with a double dyno past a hold; 23 states, 23 s |
+| green | all static, 7 moves; 67 states, 46 s | opens with a double dyno; 21 states, 30 s |
+| blue | double dyno from the start to ring 2, then static; 187 states, 135 s | three double dynos; 137 states, 65 s |
+
+With `dynamic_penalty` 5, yellow ended with a double dyno to the top once the
+hold rules made big holds easy to catch.
+
+The launch check has two phases: the legs drive and the arms pull while the
+center of mass travels `push_distance_m` (0.45 m) toward the landing, then it
+flies the rest of the way. Every limb on the wall helps the push (the
+catching hand too, until it lets go), and the push force may use 90% of
+the climber's strength (`launch_limit` 0.9: a launch is a brief all-out
+effort, but the strengths are estimates); the catch keeps the 0.8 safety
+limit. wallC blue's two launches use 66% and 78%. Before 2026-12-07 the whole rise counted as flight after a 0.25 m
+push, which asked 2-8 times the available force for wallC blue's dyno.
+
