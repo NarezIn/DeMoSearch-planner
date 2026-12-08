@@ -227,4 +227,5 @@ results/
 
 # local route inputs from hold_detection (2-6 MB each) and handoff notes
 input/route_*.json
+input/route_*.png
 docs/planner_some_todo.txt
