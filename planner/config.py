@@ -34,7 +34,16 @@ class RouteRules:
     allow_heel_hooks: bool = True
     allow_cut_feet: bool = True  # both feet may come off the wall
     allow_dynamic: bool = True  # deadpoints / dynos allowed
+    # Climbing style. "static" (default): controlled climbing; every dynamic move
+    # pays moves.dynamic_penalty, so dynos appear only where static climbing is
+    # impossible or much costlier. "dynamic": dynamic moves cost like static ones
+    # (moves.dynamic_style_multiplier, no penalty), so the beta dynos past holds
+    # whenever it can; meant for showing dynos in a demo.
+    style: str = "static"
     allow_flag_moves: bool = True  # a foot may come off without a new hold (to flag)
+    # A hand and a foot may be on the same hold only if its larger footprint side is at
+    # least this (a hand and a foot side by side need about 20 cm).
+    hand_foot_share_min_m: float = 0.20
     # A limb may move down at most this far (m). Keeps the search climbing upward.
     max_downclimb_m: float = 0.10
 
@@ -75,7 +84,16 @@ class HoldDefaults:
     facing: tuple[float, float, float] = (0.0, 1.0, 0.0)  # flat, upward-facing grip surface
     incut_angle_deg: float = 0.0  # neither incut nor sloping
     edge_depth_m: float = 0.025  # medium edge (25 mm)
-    # When two_hands is missing: allow a match if the larger footprint side is >= this.
+    # Lip depth from the hold's size (footprint_m from the route file), used when there is
+    # neither a measured value nor a confident hold type, before the generic value above:
+    # size_depth_frac * smaller footprint side, kept within [size_depth_min_m, size_depth_max_m].
+    # A 7x6 cm chip gets 15 mm, a 13x12 cm jug 30 mm, holds of 20 cm and more 50 mm.
+    # 0 turns it off (generic 25 mm everywhere).
+    size_depth_frac: float = 0.25
+    size_depth_min_m: float = 0.010
+    size_depth_max_m: float = 0.050
+    # When two_hands is missing or the grip geometry is unreliable: allow a match if the
+    # larger footprint side is >= this.
     two_hands_min_width_m: float = 0.12
     # Per hold_type label: edge_depth_m and incut_angle_deg used instead of the generic
     # values above. A YAML override replaces the whole table.
@@ -90,6 +108,16 @@ class HoldDefaults:
     # Grip features of holds higher than this (m above wall bottom) are treated as
     # unreliable (high holds are hard to scan). None disables the rule.
     unreliable_above_height_m: float | None = None
+    # Correction of hold_detection's metric scale, per bolt-grid type. hold_detection
+    # scales a 3D scene from the wall's bolt-hole grid with an assumed spacing
+    # (wall.reconstruction.scale_calibration.spacing_m). Where the real spacing differs,
+    # the planner scales the scene by real / assumed and maps its output (poses, smear
+    # spots, center-of-mass arcs) back to the scene's frame, so it still fits the GLB.
+    # horizontal_rows (wall C, assumed 0.1524 m): matched hold by hold against the metric
+    # LiDAR scan of wall C (blue and yellow, 22 holds, 3 cm mean residual), the scene is
+    # 0.900 times the real size, so the spacing that fits is 0.1694 m. Replace it with a
+    # tape measurement of the bolt spacing. An empty table turns the correction off.
+    bolt_grid_spacing_m: dict[str, float] = field(default_factory=lambda: {"horizontal_rows": 0.1694})
 
 
 @dataclass
@@ -163,6 +191,11 @@ class CostParams:
     w_foot: float = 0.5  # same for feet (not in the original formula; see docs)
     w_slip: float = 0.5  # how close each contact force is to its cone edge
     w_awk: float = 0.2  # joint-limit proximity
+    # Straight arms at rest: sum over hands on holds of (elbow bend / bent_arm_ref_deg)^2,
+    # only in the poses a climber holds between moves (not while a limb reaches). Holding
+    # on bent arms tires the arms fast; climbers bend them only to make a move.
+    w_bent_arm: float = 1.0
+    bent_arm_ref_deg: float = 90.0
     awk_zone_frac: float = 0.15  # last 15% of each joint range counts as awkward
     safety_limit: float = 0.8  # any ratio above this makes the pose infeasible
     ratio_tolerance: float = 0.02  # slack on safety_limit for optimizer noise
@@ -180,14 +213,39 @@ class MoveParams:
     w_reach: float = 2.0  # penalty for the moving limb near full extension
     reach_ext_start: float = 0.85  # extension ratio where the reach penalty starts
     w_shift: float = 1.0  # per meter of torso displacement between poses
+    # Hand travel: w_travel * (hold-to-hold distance in m)^2 for each hand that moves from one
+    # hold to another, in any move. Off (0) by default: an experiment, 2026-12-07. The physics
+    # alone scores a 1.4 m reach like a 0.4 m one when both end poses hold, so the search
+    # skips intermediate holds; the wallC reference betas move a hand 0.17-0.88 m at a time.
+    w_travel: float = 0.0
     cut_feet_penalty: float = 3.0
     w_swing: float = 2.0  # (peak swing load / capacity)^2 after cutting feet
     dynamic_multiplier: float = 2.5
+    # Added to every dynamic move in rules.style "static": a dyno must save this much
+    # cost over the static way to be chosen (a static move costs about 5). 2026-12-08,
+    # after grip depth from hold size made big holds easy to catch: with 5, wallC yellow
+    # ended with a double dyno to the top; with 20 (the climber's choice) yellow and
+    # green climb statically and blue opens with its double dyno to ring 2, which
+    # climbers do there. Yellow then needs about 360 states (API budget 500).
+    dynamic_penalty: float = 20.0
+    # rules.style "dynamic": replaces dynamic_multiplier, and dynamic_penalty is 0.
+    dynamic_style_multiplier: float = 1.0
     w_launch: float = 1.0  # (launch force / available push)^2
     w_catch: float = 1.0  # (catch force / hold capacity)^2
-    push_distance_m: float = 0.25  # center-of-mass travel while pushing off
+    # Center-of-mass travel while the legs drive and the arms pull, before the body
+    # leaves the wall. From a low stance a climber extends ~0.4-0.5 m; with 0.25 m
+    # and all the rise counted as flight, no dyno on wallC blue could launch.
+    push_distance_m: float = 0.45
+    # Largest launch force as a fraction of what the limbs can give. A launch is a
+    # brief all-out effort, so it may go above costs.safety_limit (0.8), which held
+    # positions and the catch (a grip that can slip) keep. Not 1.0: the strengths
+    # are estimates. wallC blue's two launches use 0.66 and 0.78.
+    launch_limit: float = 0.9
     catch_distance_m: float = 0.15  # distance over which a catch is absorbed
     apex_margin_m: float = 0.05  # deadpoint: rise this much above the target
+    # The catching hand touches the hold with the arm this straight (fraction of the
+    # arm's length); the body's height at the catch follows from it (see _catch_drop).
+    catch_arm_extension: float = 0.95
     catch_share_feet_on: float = 0.6  # share of catch impulse on the catching hand
     max_dynamic_extra_reach_m: float = 0.6  # dynamic moves reach this much past static
 
@@ -227,9 +285,18 @@ class SearchParams:
     heuristic_weight: float = 1.0  # multiplies the heuristic; >1 trades optimality for speed
     informed_rise_frac: float = 0.25  # informed: rise of the higher hand per hand move, x body height
     informed_feet_per_hand: float = 1.0  # informed: foot moves expected per hand move
+    # informed: weight of the body's height (center of mass) in the progress
+    # estimate; the rest is the higher hand's height. With hands only, moves that
+    # raise the body look like no progress. 2026-12-07, 300 states, 1 beta,
+    # 0.5 vs 0: wallC yellow 54 vs 214 states (cost 28.1 vs 29.0), blue 187 vs 139
+    # (58.1 vs 60.2), green 22 vs 27 (34.0 vs 27.9).
+    informed_com_weight: float = 0.5
     # Branching limits (after the distance filter). Every extra neighbor costs
     # one or two pose optimizations when the search reaches it.
-    max_hand_targets: int = 4  # per hand per state, highest holds first
+    # Per hand per state, highest holds first. 4 was too few on dense real routes:
+    # on wallC green the 4 highest holds were all out of reach, so the reachable
+    # ones were never tried. With 10, wallC yellow took 164 states instead of 174.
+    max_hand_targets: int = 10
     max_foot_targets: int = 3  # holds per foot per state, closest to a natural foot position
     max_smear_targets: int = 1  # smear spots per foot per state
     max_heel_targets: int = 1  # heel-hook holds per foot per state
@@ -239,7 +306,10 @@ class SearchParams:
     smear_grid_m: float = 0.15  # smear spots snap to this grid on the wall
     max_start_states: int = 8  # foot placements tried for the start
     reach_slack: float = 1.03  # distance filter slack on straight-limb reach
-    heel_min_above_hip_m: float = -0.15  # heel hooks only on holds above hip + this
+    # Heel hooks only on holds above hip + this, and every pose with a heel hook keeps
+    # the heel at least this high relative to that leg's hip (a heel far below the hip
+    # is a straight leg, not a hook).
+    heel_min_above_hip_m: float = -0.15
 
 
 @dataclass
@@ -268,10 +338,31 @@ class VizParams:
 
 
 @dataclass
+class WallParams:
+    """How the wall surface is fitted through the holds (the route file has no wall mesh)."""
+
+    # Holds whose horizontal wall-normal directions are more than this far apart
+    # (largest gaps between them, in degrees) are put on separate wall faces, e.g.
+    # the two sides of an arete or a corner. Each face gets its own fitted surface.
+    face_split_deg: float = 30.0
+    # A face gets a curved (quadratic) surface only with at least this many holds;
+    # smaller faces are planes, which extrapolate more safely past their holds.
+    face_quadratic_min_holds: int = 6
+    # Faces join with a smooth max (arete) or min (corner) over this distance (m).
+    face_blend_m: float = 0.03
+    # A face's surface is trusted within this distance (m, along the wall) of its
+    # holds. Farther away it fades out by face_fade_per_m * (excess distance)^2, so a
+    # face extended past its holds cannot cut in front of another face.
+    face_territory_m: float = 0.3
+    face_fade_per_m: float = 1.0
+
+
+@dataclass
 class PlannerConfig:
     """Root config object holding every parameter group."""
 
     rules: RouteRules = field(default_factory=RouteRules)
+    wall: WallParams = field(default_factory=WallParams)
     holds: HoldDefaults = field(default_factory=HoldDefaults)
     contact: ContactParams = field(default_factory=ContactParams)
     strength: StrengthParams = field(default_factory=StrengthParams)

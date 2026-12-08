@@ -21,7 +21,7 @@ ME = BodyProfile(name="me", height_m=1.70, arm_span_m=1.72, leg_length_m=0.90, w
 SHORT = BodyProfile(name="short", height_m=1.60, arm_span_m=1.61, leg_length_m=0.85, weight_kg=55, sex="female")
 TALL = BodyProfile(name="tall", height_m=1.90, arm_span_m=1.95, leg_length_m=1.01, weight_kg=82)
 WORKERS = max(1, min(8, (os.cpu_count() or 2) - 1))
-DYNAMIC = {"deadpoint", "dyno_cut", "double_dyno"}
+DYNAMIC = {"deadpoint", "dyno", "dyno_cut", "full_dyno", "double_dyno"}
 
 pytestmark = pytest.mark.slow
 

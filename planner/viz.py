@@ -106,7 +106,7 @@ class Scene:
         uu = np.linspace(self.lo[0], self.hi[0], 14)
         vv = np.linspace(model.wall.floor_y, model.wall.floor_y + self.hi[2], 18)
         U, V = np.meshgrid(uu, vv)
-        W = model.wall._depth(U - model.wall.u0, V - model.wall.v0)
+        W = model.wall.depth_at(U, V)
         self.wall_grid = (U, -W, V - model.wall.floor_y)
 
     def axis(self, fig, pos=111):
@@ -221,7 +221,7 @@ class Scene:
             wall = model.wall
             u_b = float(X[sk.pidx("pelvis"), 0])
             vv = np.linspace(wall.floor_y, wall.floor_y + self.hi[2], 40)
-            yy = -wall._depth(np.full_like(vv, u_b) - wall.u0, vv - wall.v0)
+            yy = -wall.depth_at(np.full_like(vv, u_b), vv)
             ax.fill_betweenx(vv - wall.floor_y, yy, self.hi[1], color="#c9c2b8", alpha=0.5, lw=0)
             ax.plot(yy, vv - wall.floor_y, color="#9a9187", lw=1)
         for hid, h in model.route.holds.items():

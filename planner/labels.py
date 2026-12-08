@@ -6,8 +6,10 @@ uses thresholds from LabelParams (config.labels):
 
   match       a hand moves onto the hold the other hand is on
   cut feet    both feet are off after the move
-  dyno        dynamic move with launch speed >= dyno_min_launch_speed, or with
-              both hands moving or the feet cut; slower dynamic moves = deadpoint
+  dyno        dynamic move with launch speed >= dyno_min_launch_speed, or one
+              where both hands move, the other hand lets go or the feet cut
+              (move types dyno, dyno_cut, full_dyno, double_dyno); slower
+              deadpoints (every other limb stays on) are labeled deadpoint
   heel hook   a foot is placed heel-first
   smear       a foot is placed on the bare wall
   flag        a free foot sits >= flag_min_lateral_m sideways from the pelvis

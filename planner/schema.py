@@ -1,13 +1,15 @@
 """
 Route file format (the contract with the programs that write route files) and validation.
 
-The route JSON is the planner's only input about the wall. Two programs write
-it: extract_holds.py (mesh-processing repo, schema 0.1 today) and
-hold_detection (schema 4.0 today). Schema 5.0 merges the two; see
-docs/route_format.md. This module defines the formats the planner reads (0.1
-and 5.0) as Pydantic models, checks every file on load, and fails loudly with
-readable messages when something looks wrong (missing field, wrong units,
-unknown schema_version, broken sign conventions). It also resolves missing or
+The route JSON is the planner's only input about the wall. hold_detection
+writes it: its 3D pipeline returns schema 5.0 scenes, and its extract_holds
+module (hold_detection.scene.extract_holds, formerly in the retired
+mesh-processing repo) wrote the 0.1 wallC scans. Schema 5.0 merged 0.1 with
+hold_detection's old 4.0 format; see docs/route_format.md. This module defines
+the formats the planner reads (0.1 and 5.0) as Pydantic models, checks every
+file on load, and fails loudly with readable messages when something looks
+wrong (missing field, wrong units, unknown schema_version, broken sign
+conventions). It also resolves missing or
 unreliable grip features to the documented defaults and records which holds
 used them.
 
@@ -469,6 +471,8 @@ class Route:
         wall_bottom_y: Y of the floor.
         warnings: file-level warnings.
         model: the raw validated model.
+        scale: factor the file's positions were multiplied by (scene_scale); the
+            planner works in the scaled frame, to_scene maps back to the file's.
     """
 
     name: str
@@ -478,6 +482,23 @@ class Route:
     wall_bottom_y: float
     warnings: list[str]
     model: RouteFileModel | None = None
+    scale: float = 1.0
+
+    def to_scene(self, p: np.ndarray | list[float]) -> np.ndarray:
+        """
+        Map a planner position back to the route file's frame (undoes the scale correction).
+
+        Args:
+            p (np.ndarray | list[float]): (3,) position in the planner's frame.
+
+        Returns:
+            np.ndarray: (3,) position in the file's frame (e.g. the wall GLB).
+        """
+        p = np.asarray(p, float)
+        if self.scale == 1.0:
+            return p
+        pivot = np.array([0.0, self.wall_bottom_y, 0.0])
+        return pivot + (p - pivot) / self.scale
 
 
 def _incut_from_facing(facing: np.ndarray, normal: np.ndarray) -> float:
@@ -522,12 +543,31 @@ def _type_default_label(h: HoldModel, defaults: HoldDefaults) -> str | None:
     return label if confidence is not None and confidence >= defaults.type_min_confidence else None
 
 
-def resolve_hold(h: HoldModel, defaults: HoldDefaults, role_start: bool, role_top: bool) -> Hold:
+def size_edge_depth(footprint_m: tuple[float, float], defaults: HoldDefaults) -> float | None:
+    """
+    Lip depth estimated from a hold's size on the wall.
+
+    Args:
+        footprint_m (tuple[float, float]): [width, height] in meters.
+        defaults (HoldDefaults): size_depth_frac, size_depth_min_m, size_depth_max_m.
+
+    Returns:
+        float | None: depth in meters, or None when the rule is off or the size unknown.
+    """
+    side = min(footprint_m)
+    if defaults.size_depth_frac <= 0 or side <= 0:
+        return None
+    return float(np.clip(defaults.size_depth_frac * side, defaults.size_depth_min_m, defaults.size_depth_max_m))
+
+
+def resolve_hold(h: HoldModel, defaults: HoldDefaults, role_start: bool, role_top: bool,
+                 scale: float = 1.0) -> Hold:
     """
     Fill missing or unreliable grip features of one hold with defaults.
 
     Per feature, the measured value wins; otherwise the hold type's default is
-    used (see _type_default_label), else the generic default. In schema 5.0,
+    used (see _type_default_label); for the lip depth then the hold's size
+    (size_edge_depth); else the generic default. In schema 5.0,
     geometry_reliable=false makes the grip features unreliable and
     needs_review=true adds a warning.
 
@@ -536,6 +576,8 @@ def resolve_hold(h: HoldModel, defaults: HoldDefaults, role_start: bool, role_to
         defaults (HoldDefaults): default values and unreliable-flag rules.
         role_start (bool): hold is listed in start_hold_ids.
         role_top (bool): hold is the top hold.
+        scale (float): scene scale the planner will apply (scene_scale); the size
+            rules use the footprint at that scale.
 
     Returns:
         Hold: resolved hold.
@@ -575,19 +617,26 @@ def resolve_hold(h: HoldModel, defaults: HoldDefaults, role_start: bool, role_to
     else:
         incut = float(fallback["incut_angle_deg"])
         used.append("incut_angle_deg")
+    footprint = (scale * h.footprint_m[0], scale * h.footprint_m[1])
+    by_size = size_edge_depth(footprint, defaults) if not type_label else None
     if h.edge_depth_m is None or unreliable:
-        depth = float(fallback["edge_depth_m"])
+        depth = by_size if by_size is not None else float(fallback["edge_depth_m"])
         used.append("edge_depth_m")
     else:
         depth = float(h.edge_depth_m)
-    if h.two_hands is None:
-        two = max(h.footprint_m) >= defaults.two_hands_min_width_m
+        by_size = None
+    if role_top:
+        two = True  # the climb ends with both hands on the top hold, whatever its size
+    elif h.two_hands is None or unreliable:
+        two = max(footprint) >= defaults.two_hands_min_width_m
         used.append("two_hands")
     else:
         two = bool(h.two_hands)
     # Only the lip depth and incut come from the type table; facing and two_hands are always generic.
     if type_label and ("incut_angle_deg" in used or "edge_depth_m" in used):
         source = type_label
+    elif by_size is not None:
+        source = "size"
     else:
         source = "generic" if used else None
     short = h.id.rsplit(".", 1)[-1] if "." in h.id else h.id[-6:]
@@ -629,12 +678,62 @@ def load_route(path: str | Path, cfg: PlannerConfig | None = None) -> Route:
     model, warns = load_route_model(path)
     for w in warns:
         warnings.warn(f"{Path(path).name}: {w}", stacklevel=2)
-    return route_from_model(model, cfg, Path(path).stem, warns)
+    route = route_from_model(model, cfg, Path(path).stem, warns)
+    if route.scale != 1.0:
+        warnings.warn(f"{Path(path).name}: {route.warnings[-1]}", stacklevel=2)
+    return route
+
+
+def scene_scale(model: RouteFileModel, defaults: HoldDefaults) -> tuple[float, str | None]:
+    """
+    Factor that corrects a 3D scene's bolt-grid scale (holds.bolt_grid_spacing_m).
+
+    Args:
+        model (RouteFileModel): validated file content.
+        defaults (HoldDefaults): hold settings with the bolt spacing table.
+
+    Returns:
+        tuple[float, str | None]: the factor (1.0 when no correction applies) and a note
+            for the route warnings.
+    """
+    wall = getattr(model, "wall", None) or {}
+    cal = (wall.get("reconstruction") or {}).get("scale_calibration") or {}
+    if cal.get("source") != "bolt_grid" or cal.get("status") != "calibrated":
+        return 1.0, None
+    real, assumed = defaults.bolt_grid_spacing_m.get(cal.get("grid_type")), cal.get("spacing_m")
+    if not real or not assumed or math.isclose(real, assumed):
+        return 1.0, None
+    k = real / assumed
+    return k, (f"scene scaled x{k:.3f}: bolt grid '{cal['grid_type']}' spacing taken as {real} m, "
+               f"not hold_detection's {assumed} m (holds.bolt_grid_spacing_m)")
+
+
+def _scale_hold(h: Hold, k: float, bottom_y: float) -> None:
+    """
+    Scale a hold's position and sizes by k about the wall bottom (in place).
+
+    Args:
+        h (Hold): resolved hold.
+        k (float): factor.
+        bottom_y (float): Y of the wall bottom, which stays where it is.
+
+    Returns:
+        None
+    """
+    pivot = np.array([0.0, bottom_y, 0.0])
+    h.position = pivot + k * (h.position - pivot)
+    h.height_m *= k
+    h.protrusion_m *= k
+    h.footprint_m = (h.footprint_m[0] * k, h.footprint_m[1] * k)
+    if "edge_depth_m" not in h.defaults_used:
+        h.edge_depth_m *= k  # a measured depth; size defaults were made at this scale already
 
 
 def route_from_model(model: RouteFileModel, cfg: PlannerConfig, name: str, warns: list[str] | None = None) -> Route:
     """
     Resolve a validated route model into planner holds.
+
+    A 3D scene whose bolt-grid scale is corrected (scene_scale) is scaled here.
 
     Args:
         model (RouteFileModel): validated file content (RouteFileModelV5 for schema 5.0).
@@ -645,17 +744,24 @@ def route_from_model(model: RouteFileModel, cfg: PlannerConfig, name: str, warns
     Returns:
         Route: the resolved route.
     """
+    k, note = scene_scale(model, cfg.holds)
     holds = {}
     for h in model.holds:
-        holds[h.id] = resolve_hold(h, cfg.holds, h.id in model.start_hold_ids, h.id == model.top_hold_id)
+        holds[h.id] = resolve_hold(h, cfg.holds, h.id in model.start_hold_ids, h.id == model.top_hold_id, scale=k)
+    warns = list(warns or [])
+    if note:
+        for hold in holds.values():
+            _scale_hold(hold, k, float(model.wall_bottom_height))
+        warns.append(note)
     return Route(
         name=name,
         holds=holds,
         start_hold_ids=list(model.start_hold_ids),
         top_hold_id=model.top_hold_id,
         wall_bottom_y=float(model.wall_bottom_height),
-        warnings=list(warns or []),
+        warnings=warns,
         model=model,
+        scale=k,
     )
 
 
@@ -674,8 +780,8 @@ def export_json_schema(path: str | Path = SCHEMA_PATH) -> dict:
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "DeMoSearch route file",
         "description": (
-            "Holds of one bouldering route, written by extract_holds.py (mesh-processing repo) or "
-            "hold_detection and read by the DeMoSearch planner. Units: meters, +Y up, wall bottom at "
+            "Holds of one bouldering route, written by hold_detection (its 3D pipeline or its "
+            "extract_holds module) and read by the DeMoSearch planner. Units: meters, +Y up, wall bottom at "
             f"wall_bottom_height. Supported schema_version: {', '.join(SUPPORTED_SCHEMA_VERSIONS)}. "
             "See docs/route_format.md."
         ),

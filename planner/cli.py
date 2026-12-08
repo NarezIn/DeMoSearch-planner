@@ -24,12 +24,35 @@ from pathlib import Path
 
 import numpy as np
 
-from planner.body import BodyProfile, load_body
+from planner.body import LIMBS, STICK_SEGMENTS, BodyProfile, load_body
 from planner.config import PlannerConfig, load_config
 from planner.labels import label_move
-from planner.moves import Move, MoveModel, state_str
+from planner.moves import Move, MoveModel, State, state_str
 from planner.schema import RouteFormatError, load_route
 from planner.search import Beta, SearchResult, search
+
+
+# Version of the beta.json layout. Bump the major number when a field the web app
+# reads changes meaning or disappears; bump the minor number when fields are added.
+BETA_FORMAT_VERSION = "1.1"
+
+
+def contacts_dict(state: State) -> dict[str, dict | None]:
+    """
+    What each limb is on, with full hold ids, for clients such as the web app.
+
+    Args:
+        state (State): a climbing state.
+
+    Returns:
+        dict[str, dict | None]: limb ("LH", "RH", "LF", "RF") -> {"hold_id": full hold id or smear
+            spot id, "kind": "hand", "toe", "heel" or "smear"}, or None when the limb is free.
+    """
+    out: dict[str, dict | None] = {}
+    for limb in LIMBS:
+        entry = state.get(limb)
+        out[limb] = None if entry is None else {"hold_id": entry[0], "kind": entry[1]}
+    return out
 
 
 def _r(x: float, n: int = 3) -> float:
@@ -81,10 +104,12 @@ def _pose_dict(model: MoveModel, pose) -> dict | None:
         pose (PoseResult | None): pose.
 
     Returns:
-        dict | None: cost terms, loads, forces and joint positions.
+        dict | None: cost terms, loads, forces and joint positions (in the route file's
+            frame: route.to_scene; q stays in the planner's frame).
     """
     if pose is None:
         return None
+    scene = model.route.to_scene
     jp = model.sk.joint_positions(pose.q)
     return dict(
         pose_cost=_r(pose.cost), terms={k: _r(v, 4) for k, v in pose.terms.items()},
@@ -92,8 +117,8 @@ def _pose_dict(model: MoveModel, pose) -> dict | None:
         max_contact=dict(limb=pose.max_contact[0], ratio=_r(pose.max_contact[1])),
         contact_ratios={k: _r(v) for k, v in pose.contact_ratios.items()},
         forces_N={k: [_r(x, 1) for x in v] for k, v in pose.forces.items()},
-        com=[_r(x) for x in pose.com], q=[_r(x, 4) for x in pose.q],
-        joints={k: [_r(x) for x in v] for k, v in jp.items()},
+        com=[_r(x) for x in scene(pose.com)], q=[_r(x, 4) for x in pose.q],
+        joints={k: [_r(x) for x in scene(v)] for k, v in jp.items()},
     )
 
 
@@ -119,16 +144,18 @@ def beta_dict(model: MoveModel, beta: Beta, labels: list[tuple[list[str], dict]]
             cost=dict(**{k: _r(v, 4) for k, v in mv.terms.items()}, total=_r(mv.cost, 4)),
             max_load=mv.max_load, labels=lab, label_details=info,
             state_after=state_str(mv.state_to, model.holds),
+            contacts_after=contacts_dict(mv.state_to),
             end_pose=_pose_dict(model, mv.pose_end),
             mid_pose=_pose_dict(model, mv.pose_mid) if mv.pose_mid is not None else None,
         )
         if mv.dynamic:
             d["dynamic"] = {k: (_r(v) if isinstance(v, float) else v) for k, v in mv.dynamic.items() if k != "arc"}
             if "arc" in mv.dynamic:
-                d["dynamic"]["com_arc"] = [[_r(x) for x in p] for p in mv.dynamic["arc"]]
+                d["dynamic"]["com_arc"] = [[_r(x) for x in model.route.to_scene(p)] for p in mv.dynamic["arc"]]
         moves.append(d)
     return dict(rank=beta.rank, total_cost=_r(beta.cost, 4), n_moves=len(beta.moves),
-                start=dict(state=state_str(beta.start_state, model.holds), cost=_r(beta.start_cost, 4),
+                start=dict(state=state_str(beta.start_state, model.holds),
+                           contacts=contacts_dict(beta.start_state), cost=_r(beta.start_cost, 4),
                            pose=_pose_dict(model, beta.start_pose)),
                 moves=moves)
 
@@ -161,12 +188,19 @@ def write_outputs(model: MoveModel, res: SearchResult, outdir: Path, images: boo
         all_labels.append(labs)
     defaults = {h.id: h.defaults_used for h in model.route.holds.values() if h.defaults_used}
     out = dict(
+        format_version=BETA_FORMAT_VERSION,
         route=model.route.name, body=model.sk.summary(), search=dict(message=res.message, **res.stats),
+        # Pairs of pose "joints" names to connect with lines to draw the stick figure.
+        stick_figure_segments=[list(seg) for seg in STICK_SEGMENTS],
         route_warnings=list(model.route.warnings),
         holds_using_defaults=defaults,
         hold_default_sources={h.id: h.default_source for h in model.route.holds.values() if h.defaults_used},
         hold_warnings={h.id: h.warnings for h in model.route.holds.values() if h.warnings},
-        smear_spots={hid: [_r(x) for x in h.position] for hid, h in model.holds.items() if h.is_smear},
+        smear_spots={hid: [_r(x) for x in model.route.to_scene(h.position)]
+                     for hid, h in model.holds.items() if h.is_smear},
+        # Factor the planner scaled the route file's positions by (holds.bolt_grid_spacing_m);
+        # every position above is mapped back to the file's frame.
+        scene_scale=_r(model.route.scale, 4),
         betas=[beta_dict(model, b, labs) for b, labs in zip(res.betas, all_labels)],
         config=model.cfg.to_dict(),
     )
@@ -198,6 +232,16 @@ def write_outputs(model: MoveModel, res: SearchResult, outdir: Path, images: boo
     return out
 
 
+def default_workers() -> int:
+    """
+    Number of worker processes for the search when none is given: CPU count - 1, at most 14.
+
+    Returns:
+        int: worker processes (at least 1).
+    """
+    return max(1, min(14, (os.cpu_count() or 2) - 1))
+
+
 def main(argv: list[str] | None = None) -> int:
     """
     Run the planner from the command line.
@@ -209,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
         int: exit code (0 ok, 2 bad input, 1 no beta found).
     """
     ap = argparse.ArgumentParser(prog="python -m planner.cli", description="Plan personalized bouldering beta.")
-    ap.add_argument("route", help="route JSON written by extract_holds.py")
+    ap.add_argument("route", help="route JSON (schema 0.1 or 5.0) written by hold_detection")
     ap.add_argument("--body", action="append", required=True, help="body profile JSON (repeat for several climbers)")
     ap.add_argument("--out", default="results", help="output directory")
     ap.add_argument("--config", help="YAML file overriding planner/config.py defaults")
@@ -219,6 +263,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--heuristic", choices=["admissible", "informed"],
                     help="A* heuristic: admissible (cheapest beta, slow) or informed (fast, may miss the cheapest)")
     ap.add_argument("--heuristic-weight", type=float, help="multiplies the heuristic (>1 = faster, less optimal)")
+    ap.add_argument("--style", choices=["static", "dynamic"],
+                    help="climbing style: static (default; dynos only where needed) or dynamic (dynos whenever possible)")
     ap.add_argument("--unreliable-above", type=float, metavar="M",
                     help="treat grip features of holds higher than M meters as unreliable (use defaults)")
     ap.add_argument("--format", choices=["gif", "mp4"], help="animation format")
@@ -237,11 +283,13 @@ def main(argv: list[str] | None = None) -> int:
         cfg.search.heuristic = args.heuristic
     if args.heuristic_weight:
         cfg.search.heuristic_weight = args.heuristic_weight
+    if args.style:
+        cfg.rules.style = args.style
     if args.format:
         cfg.viz.animation_format = args.format
     if args.unreliable_above is not None:
         cfg.holds.unreliable_above_height_m = args.unreliable_above
-    workers = args.workers if args.workers is not None else max(1, min(14, (os.cpu_count() or 2) - 1))
+    workers = args.workers if args.workers is not None else default_workers()
     try:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
@@ -260,7 +308,8 @@ def main(argv: list[str] | None = None) -> int:
         profile = load_body(bp)
         model = MoveModel(route, profile, cfg)
         print(f"\n== {profile.name}: {profile.height_m:.2f} m, span {profile.arm_span_m:.2f} m, "
-              f"{profile.weight_kg:.0f} kg (search budget {cfg.search.max_states} states, {workers} workers)")
+              f"{profile.weight_kg:.0f} kg (search budget {cfg.search.max_states} states, {workers} workers, "
+              f"{cfg.rules.style} style)")
         fin = model.finish_check()
         if not fin["ok"]:
             top = model.holds[model.top]

@@ -10,6 +10,8 @@ loaded contact (in body-weight units). SLSQP minimizes
             + w_foot   * sum_feet  (force / capacity)^2
             + w_slip   * sum_contacts |f|/W * ((1 - cos(angle to cone axis)) / (1 - cos(half-angle)))^2
             + w_awk    * sum_dof (depth into the last awk_zone_frac of the joint range)^2
+            + w_bent_arm * sum_hands on holds (elbow bend / bent_arm_ref_deg)^2   (rest poses only:
+                                                                               no limb reaching)
 
 subject to: limb points on their targets, static equilibrium of the whole
 body (net force and moment zero, gravity on every segment COM), forces inside
@@ -121,7 +123,12 @@ class _Problem:
         self.w_margin = sk.margins[keep]
         self.pos_pt = np.concatenate([self.c_pt, self.r_pt]).astype(int)
         self.pos_target = np.concatenate([self.c_target, self.r_target])
-        self.jac_pt = np.unique(np.concatenate([self.pos_pt, self.w_pt]))
+        # Heel hooks: heel at least heel_min_above_hip_m above (negative: below) that leg's hip.
+        heels = [c.limb for c in contacts if c.kind == "heel"] + [l for l in reach if reach[l][1] == "heel"]
+        self.heel_pt = np.array([sk.heel_point[l] for l in heels], int)
+        self.hip_pt = np.array([sk.limb_root_point[l] for l in heels], int)
+        self.heel_min = cfg.search.heel_min_above_hip_m
+        self.jac_pt = np.unique(np.concatenate([self.pos_pt, self.w_pt, self.hip_pt]).astype(int))
         self.jrow = {int(k): i for i, k in enumerate(self.jac_pt)}
         self.w_rows = np.array([self.jrow[int(k)] for k in self.w_pt], int)
         self.nq = sk.n_dof
@@ -130,6 +137,11 @@ class _Problem:
         span = sk.hi - sk.lo
         self.span = np.where(np.isfinite(span), span, 1.0)
         self.sl = self.cc.safety_limit - 0.01
+        # Elbows of the gripping hands; their bend is penalized only when no limb reaches.
+        rest = not reach
+        self.elbow_idx = np.array([sk.didx(f"{c.limb[0].lower()}_elbow") for c in contacts
+                                   if rest and c.limb in HANDS], int)
+        self.bent_scale = 1.0 / math.radians(self.cc.bent_arm_ref_deg)
         self._x = None
         self._cache: dict = {}
 
@@ -238,6 +250,8 @@ class _Problem:
         zl = np.where(sk.awk_lo[3:], np.maximum(z - t, 0.0) / z, 0.0)
         zu = np.where(sk.awk_hi[3:], np.maximum(t - (1 - z), 0.0) / z, 0.0)
         awk = cc.w_awk * float((zl * zl + zu * zu).sum())
+        bend = q[self.elbow_idx] * self.bent_scale
+        bent_arm = cc.w_bent_arm * float(bend @ bend)
         dq_rot = q[3:] - self.q_ref[3:]
         reg = cc.w_regularize * float(dq_rot @ dq_rot)
         if with_grad:
@@ -248,7 +262,8 @@ class _Problem:
                 grad[self.nq + 3 * i: self.nq + 3 * i + 3] += self.W * (Jc @ gQ) + gf[i]
             g_awk = cc.w_awk * (2 * zu - 2 * zl) / (z * (hi - lo))
             grad[3: self.nq] += g_awk + 2 * cc.w_regularize * dq_rot
-        terms = dict(joint=joint, finger=finger, foot=foot, slip=slip, awk=awk)
+            grad[self.elbow_idx] += 2 * cc.w_bent_arm * bend * self.bent_scale
+        terms = dict(joint=joint, finger=finger, foot=foot, slip=slip, awk=awk, bent_arm=bent_arm)
         extra = dict(penalty=pen, reg=reg, tau_ratio=r, contact_ratio=c_ratio)
         return terms, grad, extra
 
@@ -302,20 +317,22 @@ class _Problem:
 
     def ineq(self, x: np.ndarray) -> np.ndarray:
         """
-        Inequality constraints (>= 0): friction cones and wall clearance.
+        Inequality constraints (>= 0): friction cones, wall clearance, heel-hook height.
 
         Args:
             x (np.ndarray): variables.
 
         Returns:
-            np.ndarray: values.
+            np.ndarray: values, in that order.
         """
         ev = self.evaluate(x)
         f = ev["f"]
         n = np.sqrt((f * f).sum(axis=1) + EPS_F * EPS_F)
         cone = (f * self.c_axis).sum(axis=1) - self.c_cos * n
-        gap = self.wall.gap(ev["kin"].P[self.w_pt]) - self.w_margin
-        return np.concatenate([cone, gap])
+        P = ev["kin"].P
+        gap = self.wall.gap(P[self.w_pt]) - self.w_margin
+        heel = P[self.heel_pt, 1] - P[self.hip_pt, 1] - self.heel_min
+        return np.concatenate([cone, gap, heel])
 
     def ineq_jac(self, x: np.ndarray) -> np.ndarray:
         """
@@ -329,14 +346,17 @@ class _Problem:
         """
         ev = self.evaluate(x)
         f = ev["f"]
-        Jm = np.zeros((self.nc + len(self.w_pt), self.nx))
+        nw = len(self.w_pt)
+        Jm = np.zeros((self.nc + nw + len(self.heel_pt), self.nx))
         for i in range(self.nc):
             n = math.sqrt(float(f[i] @ f[i]) + EPS_F * EPS_F)
             Jm[i, self.nq + 3 * i: self.nq + 3 * i + 3] = self.c_axis[i] - self.c_cos[i] * f[i] / n
-        if len(self.w_pt):
+        if nw:
             _, gg = self.wall.gap_and_grad(ev["kin"].P[self.w_pt])
             Jw = ev["J"][self.w_rows]
-            Jm[self.nc:, : self.nq] = np.einsum("ki,kid->kd", gg, Jw)
+            Jm[self.nc: self.nc + nw, : self.nq] = np.einsum("ki,kid->kd", gg, Jw)
+        for i, (heel, hip) in enumerate(zip(self.heel_pt, self.hip_pt)):
+            Jm[self.nc + nw + i, : self.nq] = self._jac_of(ev, heel)[1] - self._jac_of(ev, hip)[1]
         return Jm
 
 
@@ -575,7 +595,7 @@ class PoseOptimizer:
         bounds += [(sk.lo[i], sk.hi[i]) for i in range(3, sk.n_dof)]
         bounds += [(-fb, fb)] * (3 * prob.nc)
         cons = [dict(type="eq", fun=prob.eq, jac=prob.eq_jac)]
-        if prob.nc + len(prob.w_pt):
+        if prob.nc + len(prob.w_pt) + len(prob.heel_pt):
             cons.append(dict(type="ineq", fun=prob.ineq, jac=prob.ineq_jac))
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -605,8 +625,10 @@ class PoseOptimizer:
         eq_f = float(np.linalg.norm(Q[:3])) / prob.W
         eq_m = float(np.abs(Q[3:6]).max()) / prob.W
         ineq = prob.ineq(x)
+        nw = len(prob.w_pt)
         cone_v = float(-ineq[: prob.nc].min()) if prob.nc else 0.0
-        wall_v = float(-ineq[prob.nc:].min()) if len(ineq) > prob.nc else 0.0
+        wall_v = float(-ineq[prob.nc: prob.nc + nw].min()) if nw else 0.0
+        heel_v = float(-ineq[prob.nc + nw:].min()) if len(prob.heel_pt) else 0.0
         tr = np.zeros(sk.n_dof)
         tr[sk.act_idx] = extra["tau_ratio"]
         cr = {c.limb: float(extra["contact_ratio"][i]) for i, c in enumerate(prob.contacts)}
@@ -622,6 +644,8 @@ class PoseOptimizer:
             reasons.append("contact force outside friction cone")
         if wall_v > sp.wall_tol_m:
             reasons.append(f"body {wall_v * 100:.1f} cm inside wall")
+        if heel_v > sp.wall_tol_m:
+            reasons.append(f"heel hook {heel_v * 100:.0f} cm too far below the hip")
         if tr[jmax] > limit:
             reasons.append(f"{sk.dof_names[jmax]} torque at {tr[jmax] * 100:.0f}% of max")
         if cmax[1] > limit:
@@ -642,6 +666,7 @@ class PoseOptimizer:
             max_contact=(cmax[0], float(cmax[1])),
             com=sk.com(kin),
             torso=sk.torso_center(kin),
-            residuals=dict(pos_m=pos_err, eq_force=eq_f, eq_moment=eq_m, cone=cone_v, wall_m=wall_v),
+            residuals=dict(pos_m=pos_err, eq_force=eq_f, eq_moment=eq_m, cone=cone_v, wall_m=wall_v,
+                           heel_m=heel_v),
             n_iter=nit,
         )

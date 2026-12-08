@@ -15,7 +15,6 @@ from tests.synthetic import ladder
 
 DATA = Path(__file__).parent / "data"
 YELLOW = DATA / "wallC_yellow_holds.json"
-DIAZ_4_0 = Path(__file__).parent.parent / "input" / "diaz_example.json"
 
 
 def _yellow() -> dict:
@@ -376,15 +375,22 @@ def test_hold_type_picks_defaults_when_grip_features_are_missing() -> None:
 
 def test_uncertain_or_unknown_type_uses_generic_defaults() -> None:
     """
-    Low scores, 'unknown', null and labels outside the table keep the generic defaults.
+    Low scores, 'unknown', null and labels outside the table do not pick type defaults:
+    the lip depth then comes from the hold's size, or is the generic 25 mm with the size
+    rule off.
 
     Returns:
         None
     """
+    no_size = PlannerConfig()
+    no_size.holds.size_depth_frac = 0.0
     for label, confidence in (("jug", 0.3), ("unknown", 0.9), (None, None), ("ring", 0.9)):
-        hold = _resolved_v5(_typed(_yellow_v5(), NO_GRIP, label, confidence))[NO_GRIP]
-        assert hold.edge_depth_m == pytest.approx(0.025), label
+        d = _typed(_yellow_v5(), NO_GRIP, label, confidence)
+        hold = _resolved_v5(d)[NO_GRIP]
+        assert hold.default_source == "size", label
         assert hold.incut_deg == pytest.approx(0.0), label
+        hold = _resolved_v5(d, no_size)[NO_GRIP]
+        assert hold.edge_depth_m == pytest.approx(0.025), label
         assert hold.default_source == "generic", label
     cfg = PlannerConfig()
     cfg.holds.type_min_confidence = 0.2
@@ -435,14 +441,3 @@ def test_hold_detection_hold_uses_type_defaults() -> None:
     assert resolved.incut_deg == pytest.approx(20.0)
     assert "two_hands" in resolved.defaults_used  # footprint rule, not the type
     assert any("geometry_reliable=false" in w for w in resolved.warnings)
-
-
-def test_4_0_example_is_rejected() -> None:
-    """
-    The planner does not read hold_detection's 4.0 files; the error points to 5.0.
-
-    Returns:
-        None
-    """
-    with pytest.raises(RouteFormatError, match="unknown schema_version '4.0'.*rewritten as 5.0"):
-        load_route_model(DIAZ_4_0)

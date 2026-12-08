@@ -14,10 +14,12 @@ Transition cost (static moves):
     base_move_cost + w_mid * pose_cost(mid) + w_end * pose_cost(B)
                    + w_reach * stretch(moving limb in the mid pose)
                    + w_shift * |torso(B) - torso(A)|
+                   + w_travel * (hand's hold-to-hold distance)^2   (every move; off by default)
 where "mid" is the pose holding A's other contacts while the moving limb
 touches its target without load. Dynamic moves multiply the static part by
 dynamic_multiplier and add launch and catch terms; cutting feet adds a
-penalty and a swing term.
+penalty and a swing term. In the default "static" climbing style
+(rules.style) every dynamic move also pays dynamic_penalty.
 """
 
 from __future__ import annotations
@@ -125,7 +127,8 @@ class Move:
         from_holds: previous hold of each moving limb.
         to_hold: target hold (None when limbs come off).
         contact: contact kind on the target.
-        move_type: static, match, foot, heel, smear, foot_off, cut_feet, deadpoint, dyno_cut, double_dyno.
+        move_type: static, match, foot, heel, smear, foot_off, cut_feet, deadpoint, dyno, dyno_cut,
+            full_dyno, double_dyno (see MoveModel._eval_hand and _eval_double_dyno).
         state_from, state_to: the two states.
         cost: total transition cost.
         terms: each cost term separately (they sum to cost).
@@ -189,7 +192,7 @@ class MoveModel:
             None
         """
         self.route, self.cfg = route, cfg
-        self.wall = WallModel(list(route.holds.values()), route.wall_bottom_y)
+        self.wall = WallModel(list(route.holds.values()), route.wall_bottom_y, params=cfg.wall)
         self.sk = Skeleton(profile, cfg)
         self.opt = PoseOptimizer(self.sk, self.wall, cfg)
         self.holds: dict[str, Hold] = dict(route.holds)
@@ -213,14 +216,22 @@ class MoveModel:
         self.max_gain = self.hand_span + self.dyn_extra
         self.pose_lb = self._pose_cost_lower_bound()
         # Every move pays base_move_cost + w_end * pose_cost(end) (dynamic moves
-        # multiply that by dynamic_multiplier >= 1), so this never overestimates.
+        # multiply that by a multiplier >= 1 and may add penalties), so this never overestimates.
         self.min_move_cost = cfg.moves.base_move_cost + cfg.moves.w_end * self.pose_lb
         # A double dyno can put both hands on the top hold in one move.
         self.double_dyno_top = bool(cfg.rules.allow_dynamic and self.holds[self.top].two_hands)
         if cfg.search.heuristic not in ("admissible", "informed"):
             raise ValueError(f"search.heuristic must be 'admissible' or 'informed', got {cfg.search.heuristic!r}")
+        if cfg.rules.style not in ("static", "dynamic"):
+            raise ValueError(f"rules.style must be 'static' or 'dynamic', got {cfg.rules.style!r}")
+        if min(cfg.moves.dynamic_multiplier, cfg.moves.dynamic_style_multiplier) < 1.0:
+            raise ValueError("moves.dynamic_multiplier and moves.dynamic_style_multiplier must be >= 1")
         # Informed heuristic scale; set by start_states() from the cheapest start pose.
         self.typical_move_cost: float | None = None
+        # Height of the higher hand above the center of mass in the cheapest start
+        # pose; set by start_states(). The informed heuristic uses it to turn the
+        # body's height into an estimate of how far the hands still have to go.
+        self.hand_above_com: float | None = None
 
     def _pose_cost_lower_bound(self) -> float:
         """
@@ -398,31 +409,38 @@ class MoveModel:
         """
         return state.hold("LH") == self.top and state.hold("RH") == self.top
 
-    def heuristic(self, state: State) -> float:
+    def heuristic(self, state: State, com: np.ndarray | None = None) -> float:
         """
         Estimate of the remaining cost (search.heuristic picks which one).
 
         Args:
             state (State): state.
+            com (np.ndarray | None): center of mass of the state's pose (or the
+                closest known pose), used by the informed heuristic; None = hands only.
 
         Returns:
             float: estimate (times heuristic_weight).
         """
         if self.cfg.search.heuristic == "informed" and self.typical_move_cost is not None:
-            return self.informed_heuristic(state)
+            return self.informed_heuristic(state, com)
         return self.admissible_heuristic(state)
 
-    def informed_heuristic(self, state: State) -> float:
+    def informed_heuristic(self, state: State, com: np.ndarray | None = None) -> float:
         """
         Fast, non-admissible estimate of the remaining cost.
 
-        The higher hand rises about informed_rise_frac * body height per hand
-        move, with informed_feet_per_hand foot moves in between, and the second
-        hand needs one more move to match; each move costs about
+        Progress is measured by a blend of the higher hand's height and the
+        body's height: gap = (1 - c) * (top - higher hand) + c * (top - hand_above_com
+        - COM height), with c = informed_com_weight. The body term rewards moves
+        that bring the body up (high feet, a higher stance), not only the hands.
+        The hands rise about informed_rise_frac * body height per hand move, with
+        informed_feet_per_hand foot moves in between, and the second hand needs
+        one more move to match; each move costs about
         typical_move_cost = base_move_cost + (w_mid + w_end) * pose_cost(best start).
 
         Args:
             state (State): state.
+            com (np.ndarray | None): center of mass of the state's pose; None = hands only.
 
         Returns:
             float: estimate (times heuristic_weight).
@@ -436,6 +454,10 @@ class MoveModel:
         else:
             ys = [float(self.pos(state.hold(h))[1]) for h in HANDS if state.hold(h)]
             gap = self.top_y - (max(ys) if ys else 0.0)
+            c = sp.informed_com_weight
+            if com is not None and self.hand_above_com is not None and c > 0:
+                body_gap = self.top_y - self.hand_above_com - float(com[1])
+                gap = (1.0 - c) * gap + c * body_gap
             rise = sp.informed_rise_frac * self.sk.seg.height
             n = max(1.0, gap / rise) * (1.0 + sp.informed_feet_per_hand) + 1.0
         return sp.heuristic_weight * n * self.typical_move_cost
@@ -529,7 +551,10 @@ class MoveModel:
         out.sort(key=lambda t: t[1].cost)
         if out:
             mv = self.cfg.moves
-            self.typical_move_cost = mv.base_move_cost + (mv.w_mid + mv.w_end) * out[0][1].cost
+            best_state, best_pose = out[0]
+            self.typical_move_cost = mv.base_move_cost + (mv.w_mid + mv.w_end) * best_pose.cost
+            top_hand = max(float(self.pos(best_state.hold(h))[1]) for h in HANDS)
+            self.hand_above_com = top_hand - float(best_pose.com[1])
         return out
 
     def finish_check(self, max_tries: int = 8) -> dict:
@@ -580,6 +605,35 @@ class MoveModel:
         return dict(ok=best is not None, tried=tried, best=state_str(best[0], self.holds) if best else None,
                     best_cost=round(best[1], 3) if best else None, reasons=[r for r, _ in reasons.most_common()])
 
+    def may_share(self, hid: str) -> bool:
+        """
+        Whether a hand and a foot fit on a hold together (rules.hand_foot_share_min_m).
+
+        Args:
+            hid (str): hold id.
+
+        Returns:
+            bool: True if the hold's larger footprint side is big enough.
+        """
+        return max(self.holds[hid].footprint_m) >= self.cfg.rules.hand_foot_share_min_m
+
+    def shared_small_hold(self, state: State) -> str | None:
+        """
+        A hold that a hand and a foot share although it is too small for both.
+
+        Args:
+            state (State): position.
+
+        Returns:
+            str | None: the hold's short id, or None.
+        """
+        hand_holds = {state.hold(h) for h in HANDS} - {None}
+        for f in FEET:
+            hid = state.hold(f)
+            if hid in hand_holds and not self.may_share(hid):
+                return self.holds[hid].short
+        return None
+
     def candidates(self, state: State, pose: PoseResult) -> list[Candidate]:
         """
         Neighbors that pass the cheap distance filter.
@@ -597,11 +651,11 @@ class MoveModel:
         hands_on = [h for h in HANDS if state.get(h)]
         feet_on = [f for f in FEET if state.get(f)]
         down = rules.max_downclimb_m
-        # hand moves
+        # hand moves (a hand that let go in a dyno grabs again from here)
         for h in HANDS:
-            if state.get(h) is None:
-                continue
             other = "RH" if h == "LH" else "LH"
+            if state.get(other) is None:
+                continue  # the only hand on the wall stays until the free hand has grabbed
             cur = state.hold(h)
             opts = []
             for hid in self.hand_ids:
@@ -609,14 +663,17 @@ class MoveModel:
                     continue
                 if hid == state.hold(other) and not self.holds[hid].two_hands:
                     continue
+                if not self.may_share(hid) and any(state.hold(f) == hid for f in FEET):
+                    continue
                 t = self.pos(hid)
-                if t[1] < P[h][1] - down:
+                if cur is not None and t[1] < P[h][1] - down:
                     continue
                 if state.get(other) and np.linalg.norm(t - P[other]) > self.hand_span + self.dyn_extra:
                     continue
                 if any(np.linalg.norm(t - P[f]) > self.body_reach + self.dyn_extra for f in feet_on):
                     continue
-                opts.append((-(t[1]), float(np.linalg.norm(t - P[h])), hid))
+                ref = P[h] if cur is not None else P[other]  # a free hand starts near the other hand
+                opts.append((-(t[1]), float(np.linalg.norm(t - ref)), hid))
             opts.sort()
             for _, _, hid in opts[: sp.max_hand_targets]:
                 out.append(Candidate("hand", (h,), hid, "hand"))
@@ -631,9 +688,12 @@ class MoveModel:
             hip = kin.P[self.sk.limb_root_point[f]]
             ideal = pelvis - np.array([0, 0.6 * self.sk.seg.leg_reach, 0]) + side * 0.1 * er
             cur = state.hold(f)
+            on_heel = state.get(f) is not None and state.get(f)[1] == "heel"
             toe_opts, heel_opts = [], []
             for hid in self.foot_ids:
-                if hid == cur or self.holds[hid].is_smear:
+                if (hid == cur and not on_heel) or self.holds[hid].is_smear:
+                    continue  # a heel hook may turn into a toe on the same hold (rock over onto it)
+                if not self.may_share(hid) and any(state.hold(h) == hid for h in HANDS):
                     continue
                 t = self.pos(hid)
                 if cur is not None and t[1] < P[f][1] - down:
@@ -644,7 +704,7 @@ class MoveModel:
                     continue
                 if t[1] <= low_hand - 0.15:
                     toe_opts.append((float(np.linalg.norm(t - ideal)), hid))
-                if (rules.allow_heel_hooks and t[1] >= hip[1] + sp.heel_min_above_hip_m
+                if (rules.allow_heel_hooks and hid != cur and t[1] >= hip[1] + sp.heel_min_above_hip_m
                         and np.linalg.norm(t - hip) <= self.sk.seg.leg_reach * sp.reach_slack):
                     heel_opts.append((float(np.linalg.norm(t - hip)), hid))
             toe_opts.sort()
@@ -750,6 +810,122 @@ class MoveModel:
             return self._eval_double_dyno(state, pose_a, cand)
         raise ValueError(cand.kind)
 
+    def score_move(self, state: State, b: State, limb: str, dynamic: bool = False,
+                   q0: np.ndarray | None = None) -> tuple[Move | None, str]:
+        """
+        Cost a given move the way the search would; used to replay a beta written by a person.
+
+        The move takes `limb` to its entry in b: a hold, or off the wall. A dynamic hand
+        move may also let go of the other hand and cut the feet, as b says, and its type
+        (deadpoint, dyno, dyno_cut, full_dyno) follows from that. Other moves change only
+        `limb`, except cut_feet (both feet off).
+
+        Args:
+            state (State): position before the move.
+            b (State): position after the move.
+            limb (str): the limb that moves.
+            dynamic (bool): the move is a jump (hand moves only).
+            q0 (np.ndarray | None): warm start for the pose before the move.
+
+        Returns:
+            tuple[Move | None, str]: the move and a note ("" or a remark), or None and why
+                the planner's model rejects the move.
+        """
+        pose_a = self.pose(state, q0=q0)
+        if not pose_a.feasible:
+            return None, f"the position before the move cannot be held: {pose_a.reason}"
+        entry = b.get(limb)
+        shared = self.shared_small_hold(b)
+        if shared:
+            return None, (f"a hand and a foot share hold {shared}, smaller than "
+                          f"{self.cfg.rules.hand_foot_share_min_m * 100:.0f} cm (rules.hand_foot_share_min_m)")
+        if limb in FEET:
+            return self._score_foot(state, b, limb, entry, pose_a)
+        if entry is None:
+            return None, "a hand only lets go during a dyno; the planner has no move for it"
+        other = "RH" if limb == "LH" else "LH"
+        base = state.with_limb(limb, entry)
+        mid = self.reach_pose(base, limb, q0=pose_a.q)
+        pose_base = self.pose(base, q0=mid.q)
+        static_ok = mid.feasible and pose_base.feasible
+        cand = Candidate("hand", (limb,), entry[0], "hand")
+        if not dynamic:
+            if b != base:
+                return None, "a static hand move changes only that hand"
+            if static_ok:
+                mtype = "match" if state.hold(other) == entry[0] else "static"
+                return self._move(state, b, cand, mtype, self._static_terms(pose_a, mid, pose_base, limb, "hand"),
+                                  mid, pose_base), ""
+            if not mid.feasible:
+                if mid.out_of_reach:
+                    short = mid.residuals.get("ik_error_m", 0.0)
+                    return None, f"out of static reach by {short * 100:.0f} cm"
+                return None, f"the reaching position cannot be held: {mid.reason}"
+            return None, f"the position after the move cannot be held: {pose_base.reason}"
+        released = state.get(other) is not None and b.get(other) is None
+        cut = any(state.get(f) is not None for f in FEET) and all(b.get(f) is None for f in FEET)
+        expect = base.with_limb(other, None) if released else base
+        if cut:
+            expect = expect.with_limb("LF", None).with_limb("RF", None)
+        if b != expect:
+            return None, "a dynamic hand move may only also let go of the other hand and cut both feet"
+        if mid.out_of_reach and mid.residuals.get("ik_error_m", 0.0) > self.dyn_extra:
+            return None, f"out of jumping reach by {mid.residuals['ik_error_m'] * 100:.0f} cm (jumps add up to {self.dyn_extra * 100:.0f} cm)"
+        pose_b = pose_base if b == base else self.pose(b, q0=pose_base.q)
+        if not pose_b.feasible:
+            return None, f"the position after the catch cannot be held: {pose_b.reason}"
+        dyn = self._dynamic(pose_a, pose_b, (limb,), feet_cut=cut)
+        if not dyn["feasible"]:
+            return None, (f"the jump needs {dyn['launch_ratio']:.0%} of the push strength (limit "
+                          f"{self.cfg.moves.launch_limit:.0%}) and the catch {dyn['catch_ratio']:.0%} of the hold "
+                          f"(limit {self.cfg.costs.safety_limit:.0%})")
+        mtype = {(False, False): "deadpoint", (True, False): "dyno", (False, True): "dyno_cut",
+                 (True, True): "full_dyno"}[(released, cut)]
+        note = "a static reach works here, so the search would not jump" if static_ok else ""
+        return self._dynamic_move(state, b, cand, mtype, pose_a, pose_b, dyn, limb), note
+
+    def _score_foot(self, state: State, b: State, limb: str, entry: LimbEntry,
+                    pose_a: PoseResult) -> tuple[Move | None, str]:
+        """
+        score_move for a foot: a foot move, a foot off, or both feet cut.
+
+        Args:
+            state (State): position before the move.
+            b (State): position after the move.
+            limb (str): the foot that moves.
+            entry (LimbEntry): its entry in b.
+            pose_a (PoseResult): pose before the move.
+
+        Returns:
+            tuple[Move | None, str]: as score_move.
+        """
+        if entry is not None:
+            cand = Candidate("foot", (limb,), entry[0], entry[1])
+            expect = state.with_limb(limb, entry)
+        elif all(b.get(f) is None for f in FEET) and all(state.get(f) is not None for f in FEET):
+            cand = Candidate("cut_feet", FEET, None, None)
+            expect = b
+        else:
+            cand = Candidate("foot_off", (limb,), None, None)
+            expect = state.with_limb(limb, None)
+        if b != expect:
+            return None, "a foot move changes only that foot (or cuts both feet)"
+        found = next((m for m in self.evaluate(state, pose_a, cand) if m.state_to == b), None)
+        if found is not None:
+            return found, ""
+        pose_b = self.pose(b, q0=pose_a.q)
+        if cand.kind == "foot":
+            mid = self.reach_pose(b, limb, q0=pose_a.q)
+            if not mid.feasible:
+                if mid.out_of_reach:
+                    return None, f"the foot is out of reach by {mid.residuals.get('ik_error_m', 0.0) * 100:.0f} cm"
+                return None, f"the other three limbs cannot hold while the foot moves: {mid.reason}"
+        if not pose_b.feasible:
+            return None, f"the position after the move cannot be held: {pose_b.reason}"
+        if cand.kind == "cut_feet":
+            return None, "the swing after cutting the feet overloads the hands"
+        return None, "the planner's model rejects it"
+
     def _static_terms(self, pose_a: PoseResult, mid: PoseResult | None, pose_b: PoseResult, limb: str | None,
                       kind: str | None) -> dict[str, float]:
         """
@@ -793,16 +969,52 @@ class MoveModel:
             Move: the move.
         """
         terms = {k: float(v) for k, v in terms.items()}
+        travel = self._hand_travel(state, cand)
+        if travel:
+            terms["travel"] = self.cfg.moves.w_travel * travel
         return Move(limbs=cand.limbs, from_holds=tuple(state.hold(l) for l in cand.limbs), to_hold=cand.target,
                     contact=cand.contact, move_type=mtype, state_from=state, state_to=b, cost=float(sum(terms.values())),
                     terms=terms, pose_mid=mid, pose_end=pose_b,
                     max_load=self._max_load([("mid", mid), ("end", pose_b)]), dynamic=dynamic)
 
+    def _hand_travel(self, state: State, cand: Candidate) -> float:
+        """
+        Sum of squared hold-to-hold distances of the hands a move takes to its target.
+
+        A hand that was off the wall (after a dyno) adds nothing. Returns 0 when
+        moves.w_travel is 0.
+
+        Args:
+            state (State): start state.
+            cand (Candidate): the move's limbs and target.
+
+        Returns:
+            float: sum of distance^2 in m^2.
+        """
+        if not self.cfg.moves.w_travel or cand.target is None:
+            return 0.0
+        total = 0.0
+        for limb in cand.limbs:
+            frm = state.hold(limb) if limb in HANDS else None  # feet may target smear spots
+            if frm is not None and frm != cand.target:
+                d = self.route.holds[cand.target].position - self.route.holds[frm].position
+                total += float(d @ d)
+        return total
+
     def _eval_hand(self, state: State, pose_a: PoseResult, cand: Candidate) -> list[Move]:
         """
-        Hand move: static if the in-between pose holds; only if it does not
-        (target out of static reach or the 3-point position cannot be held),
-        a deadpoint, and failing that a dyno that lands with the feet cut.
+        Hand move: static if the in-between pose holds. Only if it does not
+        (target out of static reach, or the 3-point position cannot be held)
+        are dynamic moves tried, in this order, and the first that works is kept:
+
+          deadpoint  the hand catches the target; every other limb stays on
+          dyno       the hand catches; the other hand lets go (it grabs again
+                     in a later move); the feet stay on
+          dyno_cut   the hand catches; the other hand stays; the feet cut loose
+          full_dyno  the hand catches alone: the other hand and the feet come off
+
+        A hand that is already free (it let go in an earlier dyno) can only
+        deadpoint or dyno_cut, since the other hand must keep holding.
 
         Args:
             state (State): start state.
@@ -826,17 +1038,23 @@ class MoveModel:
         short = mid.residuals.get("ik_error_m", 0.0) if mid.out_of_reach else 0.0
         if short > self.dyn_extra:
             return []
-        if pose_b.feasible:
-            dyn = self._dynamic(pose_a, pose_b, (h,), feet_cut=False)
+        feet_on = any(state.get(f) for f in FEET)
+        cut_ok = self.cfg.rules.allow_cut_feet and feet_on
+        release = state.get(h) is not None and state.get(other) is not None and state.hold(other) != cand.target
+        landings: list[tuple[str, State, bool]] = [("deadpoint", b, False)]
+        if release and feet_on:
+            landings.append(("dyno", b.with_limb(other, None), False))
+        if cut_ok:
+            landings.append(("dyno_cut", b.with_limb("LF", None).with_limb("RF", None), True))
+        if release and cut_ok:
+            landings.append(("full_dyno", b.with_limb(other, None).with_limb("LF", None).with_limb("RF", None), True))
+        for name, land, cut in landings:
+            pose_l = pose_b if land == b else self.pose(land, q0=pose_b.q)
+            if not pose_l.feasible:
+                continue
+            dyn = self._dynamic(pose_a, pose_l, (h,), feet_cut=cut)
             if dyn["feasible"]:
-                return [self._dynamic_move(state, b, cand, "deadpoint", pose_a, pose_b, dyn, h)]
-        if self.cfg.rules.allow_cut_feet and any(state.get(f) for f in FEET):
-            b2 = b.with_limb("LF", None).with_limb("RF", None)
-            pose_b2 = self.pose(b2, q0=pose_b.q)
-            if pose_b2.feasible:
-                dyn = self._dynamic(pose_a, pose_b2, (h,), feet_cut=True)
-                if dyn["feasible"]:
-                    return [self._dynamic_move(state, b2, cand, "dyno_cut", pose_a, pose_b2, dyn, h)]
+                return [self._dynamic_move(state, land, cand, name, pose_a, pose_l, dyn, h)]
         return []
 
     def _eval_foot(self, state: State, pose_a: PoseResult, cand: Candidate) -> list[Move]:
@@ -970,16 +1188,23 @@ class MoveModel:
 
     def _dynamic(self, pose_a: PoseResult, pose_b: PoseResult, catching: tuple[str, ...], feet_cut: bool) -> dict:
         """
-        Projectile check on the center of mass for a dynamic move.
+        Two-phase check on the center of mass (COM) for a dynamic move.
 
-        The COM flies from its position in pose A to its position in pose B,
-        rising apex_margin above the target height if it is higher (deadpoint).
-          launch speed v from the ballistic arc; push force over push_distance:
-            F_push = m (v^2 / (2 s_push) + g), checked against the feet's and
-            staying hands' max forces;
+          push: the legs drive and the arms pull while the COM travels
+            push_distance_m from pose A straight toward pose B (the whole move
+            if it is shorter). Every limb on the wall in pose A helps: each foot
+            up to its contact capacity, each hand up to min(pull_force_arm, grip
+            capacity) — the catching hand pulls too, until it lets go;
+          flight: the COM flies ballistically from the end of the push to where
+            it is when the catching hand first touches the hold: pose B's COM,
+            lowered by catch_drop (the catching arm is straight at the catch and
+            bends afterwards). It rises apex_margin above that point if it is higher.
+            Launch speed v comes from that arc, and
+            F_push = m (v^2 / (2 push_distance) + g) must stay within
+            launch_limit of the sum of the pushing and pulling limbs' forces;
           catch: residual speed at the catch is absorbed over catch_distance;
             catching-hand load = static load in pose B + share * m v_c^2 / (2 s_catch),
-            checked against the target hold capacity.
+            checked against safety_limit of the target hold capacity.
 
         Args:
             pose_a (PoseResult): launch pose.
@@ -991,8 +1216,13 @@ class MoveModel:
             dict: speeds, ratios, arc points and "feasible".
         """
         mv, g, m = self.cfg.moves, self.cfg.strength.g, self.sk.mass
-        ca, cb = pose_a.com, pose_b.com
-        d = cb - ca
+        drop = self._catch_drop(pose_b, catching)
+        ca, cb = pose_a.com, pose_b.com - np.array([0.0, drop, 0.0])
+        total = cb - ca
+        dist = float(np.linalg.norm(total))
+        s_push = min(mv.push_distance_m, dist)
+        c0 = ca + (total * (s_push / dist) if dist > 1e-9 else np.zeros(3))  # COM when the push ends
+        d = cb - c0
         dz = float(d[1])
         dh_vec = np.array([d[0], 0.0, d[2]])
         dh = float(np.linalg.norm(dh_vec))
@@ -1008,8 +1238,8 @@ class MoveModel:
         for c in pose_a.contacts:
             if c.limb in FEET:
                 avail += c.capacity
-            elif c.limb not in catching:
-                avail += self.sk.cap.pull_force_arm
+            else:
+                avail += min(self.sk.cap.pull_force_arm, c.capacity)
         launch_ratio = f_push / avail if avail > 0 else math.inf
         v_down = math.sqrt(2 * g * max(apex - dz, 0.0))
         v_catch = math.hypot(vh, v_down)
@@ -1022,22 +1252,52 @@ class MoveModel:
                 load = float(np.linalg.norm(pose_b.forces[c.limb])) + share * impulse / len(catching)
                 catch_ratio = max(catch_ratio, load / c.capacity)
         dir_h = dh_vec / dh if dh > 1e-9 else np.zeros(3)
-        ts = np.linspace(0.0, T, 15)
-        arc = [ca + dir_h * vh * t + np.array([0.0, vy * t - 0.5 * g * t * t, 0.0]) for t in ts]
+        arc = [ca + (c0 - ca) * f for f in np.linspace(0.0, 1.0, 4)[:-1]]  # push phase
+        arc += [c0 + dir_h * vh * t + np.array([0.0, vy * t - 0.5 * g * t * t, 0.0])
+                for t in np.linspace(0.0, T, 12)]  # flight
         lim = self.cfg.costs.safety_limit
         return dict(launch_speed=v, vertical_speed=vy, horizontal_speed=vh, flight_time=T,
+                    push_distance=s_push, push_force=f_push, push_available=avail, catch_drop=drop,
                     launch_ratio=launch_ratio, catch_ratio=catch_ratio, catch_speed=v_catch,
-                    arc=[a.tolist() for a in arc], feasible=bool(launch_ratio <= lim and catch_ratio <= lim),
+                    arc=[a.tolist() for a in arc],
+                    feasible=bool(launch_ratio <= mv.launch_limit and catch_ratio <= lim),
                     feet_cut=feet_cut)
+
+    def _catch_drop(self, pose_b: PoseResult, catching: tuple[str, ...]) -> float:
+        """
+        How much lower the center of mass can be at the catch than in pose B.
+
+        The hand first touches the hold with its arm nearly straight
+        (catch_arm_extension of the arm length); pose B may have the arm bent.
+        The body is then lower by the arm's slack times how steeply the arm
+        points up. With two catching hands the smaller drop counts.
+
+        Args:
+            pose_b (PoseResult): landing pose.
+            catching (tuple[str, ...]): hands that catch.
+
+        Returns:
+            float: drop in meters (>= 0).
+        """
+        kin = self.sk.fk(pose_b.q)
+        drops = []
+        for h in catching:
+            vec = kin.P[contact_point(self.sk, h, "hand")] - kin.P[self.sk.limb_root_point[h]]
+            length = float(np.linalg.norm(vec))
+            slack = max(0.0, self.cfg.moves.catch_arm_extension * self.sk.limb_length[h] - length)
+            drops.append(slack * max(0.0, float(vec[1]) / max(length, 1e-9)))
+        return min(drops) if drops else 0.0
 
     def _dynamic_move(self, state: State, b: State, cand: Candidate, mtype: str, pose_a: PoseResult,
                       pose_b: PoseResult, dyn: dict, limb: str | None) -> Move:
         """
         Cost of a dynamic move.
 
-        cost = dynamic_multiplier * (base + w_mid*pose_cost(A) + w_end*pose_cost(B) + w_shift*shift
-                                     + w_reach*stretch)
+        cost = multiplier * (base + w_mid*pose_cost(A) + w_end*pose_cost(B) + w_shift*shift
+                             + w_reach*stretch)
                + w_launch * launch_ratio^2 + w_catch * catch_ratio^2 (+ cut_feet_penalty if feet cut)
+               + style penalty
+        multiplier and style penalty come from dynamic_cost_factors (rules.style).
         The launch pose A stands in for the in-between pose: the climber holds
         A's contacts while loading the jump.
 
@@ -1045,7 +1305,7 @@ class MoveModel:
             state (State): start state.
             b (State): end state.
             cand (Candidate): candidate.
-            mtype (str): "deadpoint", "dyno_cut" or "double_dyno".
+            mtype (str): "deadpoint", "dyno", "dyno_cut", "full_dyno" or "double_dyno".
             pose_a (PoseResult): launch pose.
             pose_b (PoseResult): landing pose.
             dyn (dict): projectile details.
@@ -1060,9 +1320,27 @@ class MoveModel:
         if limb is not None:
             terms["reach"] = mv.w_reach * self.stretch(pose_b, limb, "hand")
         inner = sum(terms.values())
-        terms["dynamic_extra"] = (mv.dynamic_multiplier - 1.0) * inner
+        multiplier, penalty = self.dynamic_cost_factors()
+        terms["dynamic_extra"] = (multiplier - 1.0) * inner
         terms["launch"] = mv.w_launch * dyn["launch_ratio"] ** 2
         terms["catch"] = mv.w_catch * dyn["catch_ratio"] ** 2
         if dyn["feet_cut"]:
             terms["cut_feet"] = mv.cut_feet_penalty
+        if penalty:
+            terms["style"] = penalty
         return self._move(state, b, cand, mtype, terms, None, pose_b, dynamic=dyn)
+
+    def dynamic_cost_factors(self) -> tuple[float, float]:
+        """
+        Multiplier and flat penalty of dynamic moves for the climbing style (rules.style).
+
+        "static" keeps moves.dynamic_multiplier and adds moves.dynamic_penalty;
+        "dynamic" uses moves.dynamic_style_multiplier and no penalty.
+
+        Returns:
+            tuple[float, float]: (multiplier on the static part of the cost, penalty per dynamic move).
+        """
+        mv = self.cfg.moves
+        if self.cfg.rules.style == "dynamic":
+            return mv.dynamic_style_multiplier, 0.0
+        return mv.dynamic_multiplier, mv.dynamic_penalty

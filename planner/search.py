@@ -118,7 +118,11 @@ class _Evaluator:
         m = self.model
         b = _candidate_state(state, cand)
         cut = b.with_limb("LF", None).with_limb("RF", None)
-        poses = {k: m.pose_cache[k] for k in (b, cut) if k in m.pose_cache}
+        keys = [b, cut]
+        if cand.kind == "hand":  # landings where the other hand lets go
+            other = "RH" if cand.limbs[0] == "LH" else "LH"
+            keys += [b.with_limb(other, None), cut.with_limb(other, None)]
+        poses = {k: m.pose_cache[k] for k in keys if k in m.pose_cache}
         rkeys = [(b, cand.limbs[0])] if cand.kind in ("hand", "foot") else []
         if cand.kind == "double_dyno":
             rkeys = [(state.with_limb(h, (cand.target, "hand")), h) for h in ("LH", "RH")]
@@ -322,7 +326,7 @@ def _search(model: MoveModel, max_states: int | None, n_alternatives: int | None
     bs = max(1, sp.batch_size if ev.pool is not None else 1)
     for st, pose in starts:
         labels.append(_Label(st, w_end * pose.cost, -1, None, pose, 0))
-        heapq.heappush(heap, (labels[-1].g + model.heuristic(st), next(seq), 0, len(labels) - 1))
+        heapq.heappush(heap, (labels[-1].g + model.heuristic(st, pose.com), next(seq), 0, len(labels) - 1))
     expansions: dict[State, int] = {}
     edge_cache: dict[tuple, list[Move]] = {}
     cand_cache: dict[State, list[Candidate]] = {}
@@ -362,7 +366,8 @@ def _search(model: MoveModel, max_states: int | None, n_alternatives: int | None
                     if expansions.get(b, 0) >= k or b in on_path:
                         continue
                     labels.append(_Label(b, lab.g + mv.cost, li, mv, mv.pose_end, lab.depth + 1))
-                    heapq.heappush(heap, (labels[-1].g + model.heuristic(b), next(seq), 0, len(labels) - 1))
+                    heapq.heappush(heap, (labels[-1].g + model.heuristic(b, mv.pose_end.com), next(seq), 0,
+                                          len(labels) - 1))
             continue
         li = payload
         lab = labels[li]
@@ -377,7 +382,8 @@ def _search(model: MoveModel, max_states: int | None, n_alternatives: int | None
             if len(goals) >= k:
                 break
             continue
-        prog = (model.heuristic(lab.state), -max(model.pos(lab.state.hold(h))[1] for h in ("LH", "RH")), lab.g)
+        top_hand = max(float(model.pos(lab.state.hold(h))[1]) for h in ("LH", "RH") if lab.state.hold(h))
+        prog = (model.heuristic(lab.state, lab.pose.com), -top_hand, lab.g)
         if best_progress is None or prog < best_progress[0]:
             best_progress = (prog, li)
         expanded += 1
@@ -393,7 +399,8 @@ def _search(model: MoveModel, max_states: int | None, n_alternatives: int | None
             cand_cache[lab.state] = cands
         for cand in cands:
             b_est = _candidate_state(lab.state, cand)
-            heapq.heappush(heap, (lab.g + lb + model.heuristic(b_est), next(seq), 1, (li, cand)))
+            # The edge's end pose is unknown until it is evaluated; the current pose stands in.
+            heapq.heappush(heap, (lab.g + lb + model.heuristic(b_est, lab.pose.com), next(seq), 1, (li, cand)))
     # With an admissible heuristic goals arrive cheapest first; with the
     # informed one they may not, so rank them by their true cost.
     goals.sort(key=lambda li: labels[li].g)
