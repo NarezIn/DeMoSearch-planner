@@ -431,7 +431,9 @@ class Skeleton:
         # Root: yaw (about up), pitch (about right: + leans back), roll (about back axis). Unactuated.
         self._frame("root_yaw", None, (0, 0, 0), (0, 1, 0), -70, 70, "root")
         self._frame("root_pitch", "root_yaw", (0, 0, 0), (1, 0, 0), -45, 85, "root")
-        self._frame("root_roll", "root_pitch", (0, 0, 0), (0, 0, 1), -60, 60, "root")
+        # Roll (tipping sideways) is capped at 30 degrees: at 60 the search used twisted, arm-crossing
+        # poses no climber would hold (e.g. a high step on Blue V5 with the body tipped 60 degrees).
+        self._frame("root_roll", "root_pitch", (0, 0, 0), (0, 0, 1), -30, 30, "root")
         # Lumbar: + flexion angle = extension (leaning back), - = bending toward the wall.
         core = t["core"]
         self._frame("lumbar_flex", "root_roll", (0, s.pelvis, 0), (1, 0, 0), -45, 30, "lumbar",
