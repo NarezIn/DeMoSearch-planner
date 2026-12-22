@@ -486,7 +486,8 @@ def _overview(ax, scene: Scene, model: MoveModel, beta: Beta) -> None:
                         lw=1.8)
 
 
-def compare(models: list[MoveModel], betas: list[Beta | None], path: str | Path) -> Path:
+def compare(models: list[MoveModel], betas: list[Beta | None], path: str | Path,
+            titles: list[str] | None = None) -> Path:
     """
     Side-by-side overview of two (or more) climbers' betas on the same route.
 
@@ -494,6 +495,8 @@ def compare(models: list[MoveModel], betas: list[Beta | None], path: str | Path)
         models (list[MoveModel]): one model per climber.
         betas (list[Beta | None]): their best betas (None if not found).
         path (str | Path): output PNG.
+        titles (list[str] | None): panel names (default: climber name and height); used to
+            compare planners on one climber.
 
     Returns:
         Path: written file.
@@ -505,7 +508,7 @@ def compare(models: list[MoveModel], betas: list[Beta | None], path: str | Path)
     for k, (model, beta) in enumerate(zip(models, betas)):
         scene = Scene(model, allposes)
         ax = scene.axis(fig, 100 + 10 * n + k + 1)
-        name = f"{model.sk.profile.name} ({model.sk.seg.height * 100:.0f} cm)"
+        name = titles[k] if titles else f"{model.sk.profile.name} ({model.sk.seg.height * 100:.0f} cm)"
         if beta is None:
             scene.draw_wall(ax)
             ax.set_title(f"{name}: no beta found", fontsize=9)
