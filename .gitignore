@@ -225,10 +225,8 @@ __marimo__/
 # planner outputs
 results/
 
-# local route inputs from hold_detection (2-6 MB each) and handoff notes
-input/route_*.json
-input/route_*.png
-# older versions of them, kept in dated folders (e.g. input/2026-12-07/)
-input/*/route_*.json
-input/*/route_*.png
+# route files, route photos and hold_detection's export summaries: on Google Drive
+# (see README.md, "Data"); tests/data/ has small copies for the tests
+input/
+# handoff notes
 docs/planner_some_todo.txt

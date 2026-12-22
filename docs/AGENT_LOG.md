@@ -710,6 +710,88 @@ Status: DRAFT: needs team review
 
 Newest first. The list of parts with no verification yet follows the entries.
 
+### 2026-12-22 · data · wall C export copied out of Docker; README "Data" sections reworded
+Tool: Claude Code
+What the agent did:
+- **The export copied out.** At the user's request, the agent copied hold_detection's wall C export `wallC_2026-12-21_depthcap` out of the Docker volume `demosearch-hold-detection_demo-runs` (`/runs/calib/out/`) into a new folder, `runs/wallC_2026-12-21_depthcap/`, in the hold_detection repository. That folder is git-ignored, and the copy is meant for the Google Drive folder.
+  - **Method:** a stopped `alpine` container with the volume mounted read-only, `docker cp`, then the container was removed. Nothing in the volume changed.
+  - **What was copied:** the folder's three files, `analysis_settings.json`, `scene.json` (79 MB) and `wall_upright.glb` (25 MB).
+  - **What was not copied:** its `capture`, `inference` and `reconstruction` entries are links to the original wall C analysis (`/runs/calib/out/wallC`, about 1 GB). The agent did not copy them.
+- **The "Data" sections were reworded.** The user asked for one link per README, with a note naming the input and the output subfolder; the same link should not be listed twice.
+  - planner: input `input/`, output `results/`;
+  - hold_detection: input `demo_inputs/`, output `runs/`. hold_detection's README also names `runs/wallC_2026-12-21_depthcap/` as the export behind the planner's wall C route files.
+
+How it was verified:
+- **The copy is exact:** the SHA-256 of each copied file is the same as the one computed in the volume.
+- **The export matches its summary:** the copied `scene.json` has 769 holds, 324 with `geometry_reliable` true, and an edge-depth cap on 166 of 194 holds, as in `input/hold_detection_export_report_2026-12-21_depthcap.json`.
+- **It is the export behind the route files:** every hold of the planner's wall C route files (yellow 13, green 18, blue 9) has the same position, edge depth, incut and opening direction as in this export.
+- **Line endings:** both READMEs keep CRLF, with 0 LF-only lines.
+
+Evidence: this session (P, 2026-12-22).
+Status: DRAFT: needs team review
+
+### 2026-12-22 · docs · Google Drive links in both READMEs
+Tool: Claude Code
+What the agent did:
+- **Links added.** The user gave one Google Drive folder per repository: `for-report/planner-data` and `for-report/hold-detection-data`. In each README's "Data" section the agent replaced the two placeholders (`INPUT_DATA_LINK`, `OUTPUT_DATA_LINK`) with one link to that folder, and listed the subfolders it should hold, named as in the repository:
+  - planner: `input/` and `results/`;
+  - hold_detection: `demo_inputs/` and `runs/`.
+- **hold_detection's data list was shortened:** `analysis.log` was taken out, because the wall C export on disk (`runs/calibrated/wallC`) has none.
+- **`runs/docker-demo/` (280 MB, hold_detection):** the user asked whether it is needed. It holds the API demo runs of 2026-12-05 (walls A and C in 3D, plus 2D runs) and a backup of keyframes stored sideways. Nothing in the planner, its docs, the agent log or hold_detection's scripts refers to it, and it predates the bolt-grid scale and the grip features. The agent said it is not needed for the report's results, and that the hold_detection team may still want it to show their demo.
+
+How it was verified:
+- **No placeholders are left:** `grep DATA_LINK` finds none in either README or in `docs/results_discussion.md`.
+- **Line endings:** CRLF kept, 0 LF-only lines.
+- **Can the links be opened without signing in?** The agent requested each folder link without signing in (`curl`, no cookies). Both redirect to Google's sign-in page, so neither folder opens for anyone without signing in. They may be shared with the user's organization or with named people only; the agent cannot tell which.
+
+Not verified: what is in the Drive folders.
+Evidence: this session (P, 2026-12-22).
+Status: DRAFT: needs team review
+
+### 2026-12-22 · repo · `input/` ignored as a whole; where the data for Google Drive are
+Tool: Claude Code
+What the agent did:
+- **`.gitignore`:** at the user's request, `input/` is now ignored as a whole, so the three export summaries no longer show as untracked. The four `input/route_*` / `input/*/route_*` patterns it replaces are gone. The comment says the data are on Google Drive, and the small test copies are in `tests/data/` (not ignored, checked with `git check-ignore`).
+- **The user's plan:** one Google Drive folder per repository, `for-report/<repo>-data`, holding that repository's inputs and outputs.
+- **Where hold_detection's data are:** while checking this plan, the agent found that hold_detection's wall C exports of 2026-12-21 are not in its `runs/` folder on disk. This includes `wallC_2026-12-21_depthcap`, the export behind the planner's wall C route files. They exist only in the Docker volume `demosearch-hold-detection_demo-runs`, under `/runs/calib/out/` (about 99 MB each). `runs/calibrated/wallC` on disk is the 2026-12-07 export. To check this, the agent pulled the `alpine` image and listed the volume read-only; nothing was copied or changed.
+
+How it was verified: `git status` no longer lists `input/`, and `git check-ignore` confirms `input/…` is ignored and `tests/data/…` is not. `.gitignore` keeps CRLF, with 0 LF-only lines.
+Evidence: this session (P, 2026-12-22).
+Status: DRAFT: needs team review
+
+### 2026-12-22 · docs · READMEs of both repositories brought up to date; data to go on Google Drive
+Tool: Claude Code
+What the agent did:
+- **The user's decision:** the data (route files, results, photos) go on Google Drive, not GitHub, and each repository's README lists the service's inputs and outputs with links to them. The agent had suggested committing the 45 MB of current route files and a 36 MB results folder; the user chose Drive instead.
+- **Planner `README.md`** (checked against the code and config):
+  - **To-do list.** The route status now covers seven routes on four walls (it was four routes as of 2026-12-07). "Measured grip features" is marked done: hold_detection sets `geometry_reliable`, corrects incuts for camera tilt, writes the opening direction and caps edge depth. The wall-scale to-do now says that hold_detection uses 0.1694 m too, and that walls B, D and E were assumed to have the same grid. A new to-do covers crossed limbs (the numbers are from `docs/results_discussion.md`).
+  - **New sections.**
+    - "Results": a short summary that points to `docs/results_discussion.md`.
+    - "Data": inputs and outputs, with the placeholders `INPUT_DATA_LINK` and `OUTPUT_DATA_LINK` for the user's Drive links.
+  - **Corrections to what was outdated.**
+    - `beta.json` is format 1.2 (with the `planner` block), not 1.1.
+    - The static check now describes both rules (`any`, the default since 2026-12-22, and `cheaper`). The 2026-12-21 blue table is labelled as run with `cheaper`.
+    - "Wall scale" now says that hold_detection's current files need no correction (factor 1).
+    - The Modules table now lists `planners.py`, `solvers/`, `compare_planners.py`, `beta_grid.py`, `photo_report.py`, `api.py` and `api_worker.py`.
+    - The reference-beta path points to the output data.
+- **`planner/cli.py` docstring:** the example named a `configs/solvers.yaml` that does not exist; it now says `my_solvers.yaml`.
+- **hold_detection `README.md`** (branch `simon`, at the user's request):
+  - **Its existing claims were checked:** the CLI commands, options and defaults, the linked docs and notebooks, and the Python and PyTorch versions. All matched.
+  - **What was missing:** how the planner's route files are made (`route-picker`, `planner-input`, `frontal-planner-input`), what the calibrated 3D export measures for them, and where the data are.
+  - **New sections:** "Route files for the planner" and "Data", with the same placeholders. Model checkpoints are not to go on Drive: SAM 3 is gated, and `fetch-models` / `fetch-sam3` download them.
+
+How it was verified:
+- **Each changed statement** was checked against the code or files: `planner/config.py` (`static_check_rule` "any", `informed_scale` 1.4, `launch_limit` 0.9), `planner/cli.py` (`BETA_FORMAT_VERSION` 1.2, the options), `planner/schema.py` (`scene_scale` reads `scale_calibration.spacing_m`), hold_detection's `wall_commands.py` and `cli.py`, its git log (f1799b0, 1e72b0e, 335b949, 6159388) and `runs/tests_2026-12-21/*.sh` (the B/D/E spacing).
+- **Planner fast tests:** 87 passed.
+- **Line endings:** CRLF kept in all three files, 0 LF-only lines.
+
+Not verified:
+- The Drive links are placeholders until the user uploads the data.
+- The agent did not check whether `uv run holds route-picker` works outside Linux; hold_detection's docs say these commands need WSL or the Docker image, and the README says so.
+
+Evidence: this session (P, 2026-12-22).
+Status: DRAFT: needs team review
+
 ### 2026-12-22 · tests · route-format tests moved to current route files; commit batches checked one by one
 Tool: Claude Code
 What the agent did:

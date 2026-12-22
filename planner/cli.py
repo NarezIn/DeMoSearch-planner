@@ -4,7 +4,7 @@ Command-line entry point.
     python -m planner.cli tests/data/route_yellow_v3.json --body bodies/me.json --out results/
     python -m planner.cli ROUTE --body bodies/climber_160.json --body bodies/climber_190.json --out results/
     python -m planner.cli ROUTE --body bodies/me.json --heuristic informed --unreliable-above 3.0
-    python -m planner.cli ROUTE --body bodies/me.json --planner cem --seed 1 --solver-config configs/solvers.yaml
+    python -m planner.cli ROUTE --body bodies/me.json --planner cem --seed 1 --solver-config my_solvers.yaml
 
 For every body it writes, under OUT/<route>/<body>/:
     beta.json        cheapest beta + alternatives, every cost term, labels, loads
