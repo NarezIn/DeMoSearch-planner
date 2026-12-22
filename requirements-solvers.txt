@@ -1,0 +1,7 @@
+# Optional: the stable-worldmodel planners (--planner cem/icem/mppi/ps/sgd/adam/pgd/auglag).
+# A* (the default) does not need these. Pinned to the version the solvers were written
+# and tested against (2026-12-18); the library's solver API is young and may change.
+-r requirements.txt
+stable-worldmodel==0.1.1   # pulls torch, torchvision, gymnasium, lancedb, ...
+torch>=2.4                 # tested with 2.16.0
+gymnasium>=1.0             # tested with 1.4.0

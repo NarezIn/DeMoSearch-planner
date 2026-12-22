@@ -25,13 +25,14 @@ logger = logging.getLogger(__name__)
 bearer = HTTPBearer(auto_error=False, scheme_name="PlannerBearer")
 State = Literal["queued", "running", "succeeded", "no_route", "failed"]
 Style = Literal["static", "dynamic"]
+PlannerName = Literal["astar", "cem", "icem", "mppi", "ps", "sgd", "adam", "pgd", "auglag"]
 # Search states per job when the request gives none. Real routes need a few hundred:
 # on 2026-12-07 wallC blue found its beta after 187 states (yellow 54, green 22).
 DEFAULT_BUDGET = 500  # wallC yellow needs about 360 states (2026-12-08)
 
 
 class PlanRequest(BaseModel):
-    """Body of POST /plans: the scene to plan, and optionally the climber, the search budget and the style."""
+    """Body of POST /plans: the scene to plan, and optionally the climber, budget, style, planner and seed."""
 
     scene: dict = Field(description="The metric Y-up scene from the wall API's planner-input response.")
     body: BodyProfile | None = Field(default=None, description="Climber measurements. Defaults to the demo profile.")
@@ -39,6 +40,13 @@ class PlanRequest(BaseModel):
     style: Style = Field(default="static", description=(
         "Climbing style. static: dynos only where static climbing is impossible or much costlier. "
         "dynamic: dynos whenever they reach a hold, for a demo."))
+    planner: PlannerName = Field(default="astar", description=(
+        "Planner. astar (default): A* search, the baseline. cem, icem, mppi, ps: sampling planners from "
+        "stable-worldmodel, run as model-predictive control on the same physics. sgd, adam, pgd, auglag: "
+        "EXPERIMENTAL gradient planners on a simplified surrogate of the physics (every executed move is "
+        "still checked with the real physics). beta.json's \"planner\" block reports which planner ran, "
+        "whether it succeeded, its runtime and effort. budget applies to astar only."))
+    seed: int | None = Field(default=None, ge=0, description="Random seed of the non-A* planners (default 0).")
 
 
 class PlanStatus(BaseModel):
@@ -68,6 +76,18 @@ def write_status(job: Path, status: State, **fields) -> dict:
     temporary.write_text(json.dumps(value), encoding="utf-8")
     temporary.replace(job / "status.json")
     return value
+
+
+def solvers_available() -> bool:
+    """
+    Whether the optional stable-worldmodel planners can run here (requirements-solvers.txt installed).
+
+    Returns:
+        bool: True if stable_worldmodel and torch can be found.
+    """
+    from importlib.util import find_spec
+
+    return find_spec("stable_worldmodel") is not None and find_spec("torch") is not None
 
 
 def run_worker(job: Path, budget: int, timeout: int, style: Style = "static") -> None:
@@ -224,7 +244,7 @@ def create_app() -> FastAPI:
         Validate the scene and queue a plan job.
 
         Args:
-            payload (PlanRequest): scene, optional body, budget and style.
+            payload (PlanRequest): scene, optional body, budget, style, planner and seed.
             response (Response): used to set the Location header.
 
         Returns:
@@ -236,6 +256,9 @@ def create_app() -> FastAPI:
             validate_route_dict(payload.scene, "scene")
         except RouteFormatError as error:
             raise HTTPException(422, str(error)) from error
+        if payload.planner != "astar" and not solvers_available():
+            raise HTTPException(422, f"Planner {payload.planner!r} needs the optional solver packages "
+                                     "(pip install -r requirements-solvers.txt); only 'astar' is available here.")
         if not slots.acquire(blocking=False):
             raise HTTPException(429, "The planner queue is full.", headers={"Retry-After": "5"})
 
@@ -245,6 +268,8 @@ def create_app() -> FastAPI:
             (job / "scene.json").write_text(json.dumps(payload.scene, allow_nan=False), encoding="utf-8")
             body = payload.body or default_body
             (job / "body.json").write_text(body.model_dump_json(), encoding="utf-8")
+            options = {"planner": payload.planner, "seed": payload.seed}
+            (job / "options.json").write_text(json.dumps(options), encoding="utf-8")
             state = write_status(job, "queued")
             app.state.executor.submit(run_plan, job, payload.budget, timeout, slots, payload.style)
         except Exception:

@@ -1,0 +1,11 @@
+# More samples and iterations for CEM and MPPI: 128 samples x 10 iterations, 4x the
+# defaults' 64 x 5 scored sequences per replan (topk scaled the same way for CEM).
+# Used to check whether more sampling gives cheaper betas (2026-12-19):
+#   python -m planner.compare_planners --solver-config configs/solvers_samples_128x10.yaml ...
+cem:
+  num_samples: 128
+  n_steps: 10
+  topk: 16
+mppi:
+  num_samples: 128
+  n_steps: 10
