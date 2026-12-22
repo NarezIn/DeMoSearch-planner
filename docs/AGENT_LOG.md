@@ -710,6 +710,25 @@ Status: DRAFT: needs team review
 
 Newest first. The list of parts with no verification yet follows the entries.
 
+### 2026-12-22 · repo · commit hashes for the work of 2026-12-18 to 2026-12-22
+Tool: Claude Code
+What the agent did: The user committed and pushed both repositories by hand, in the batches the agent proposed. This entry adds their hashes to the entries above (earlier entries are not rewritten).
+- **Planner, branch `feature/swm-solvers`** (pushed; `origin` is at 365971d):
+  - `dbaed78`: route format reads the opening direction; schema tests on the current exports (`tests/data/route_*.json`, deleting `wallC_yellow_holds.json`); `.gitignore`; `configs/real_routes.yaml`.
+  - `70e27de`: `bodies/me.json`, a typical climbing coach's strength values (not measured).
+  - `7d9ec4c`: A star. It takes the least dynamic move per hold, runs the static check after the search, multiplies the informed estimate by 1.4 and uses a budget of 500 (`config.py`, `moves.py`, `search.py`, `tests/test_dynamic.py`).
+  - `79d51f3`: the stable-worldmodel planners (`planner/solvers/`, `planners.py`, the API and CLI options, the two solver configs, `tests/test_solvers.py`, `docs/planner_selection.md`).
+  - `b05c828`: the planner comparison, the side-by-side beta pages and the photo figures (`compare_planners.py`, `beta_grid.py`, `photo_report.py`, `viz.py` and their tests).
+  - `f190d93`: README, `docs/results_discussion.md` and the agent log through the commit-batch entry.
+  - `365971d`: README update (results, data on Google Drive, solvers and report tools), `input/` ignored, the `cli.py` docstring fix, and the agent log through the entry on the wall C export copy.
+- **hold_detection, branch `simon`** (pushed; `origin` is at d30b9b3):
+  - `6159388`: opening direction measured from the mesh and edge depth capped at the hold's protrusion (`scene/grip_features.py`, `scene/extract_holds.py`, `scene/export.py`, `tests/test_grip_features.py`, `docs/extract-holds.md`, `docs/wall-pipeline.md`).
+  - `d30b9b3`: README sections "Route files for the planner" and "Data".
+
+How it was verified: `git show --stat` of each commit lists the files above. `git status` is clean in both repositories, except for the untracked `results.zip` in the planner (the user's archive for Drive). Each local branch is at the same commit as its `origin` branch. The planner's fast tests passed (87) on this tree before the last commit, and only the agent log changed after that.
+Evidence: this session (P, 2026-12-22); `git log` of both repositories.
+Status: DRAFT: needs team review
+
 ### 2026-12-22 · data · wall C export copied out of Docker; README "Data" sections reworded
 Tool: Claude Code
 What the agent did:
