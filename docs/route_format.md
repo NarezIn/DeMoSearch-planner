@@ -57,13 +57,15 @@ Each field below is in one of three groups:
 | Wall angle | `wall_angle_deg = asin(wall_normal.y)` in degrees: **negative = overhang**, 0 = vertical, positive = slab |
 | Facing | unit normal of the grippable surface. A force on the climber's hand points roughly along it. |
 | Slope | `slope_deg` = angle between `facing` and +Y (0 = flat top, 90 = sidepull, >90 = undercling) |
-| Incut | `incut_angle_deg = -atan2(facing . n_h, facing . Y)`, with `n_h` the horizontal part of the wall normal: **positive = tilted into the wall (incut), negative = tilted out toward the climber (sloping)**. It is measured against gravity, not against the wall. |
+| Opening direction | `opening_direction` = which way the grip surface opens, as a climber facing the wall sees it: `up`, `right`, `down` or `left`. `unknown`, `null` or a missing key mean `up`. The opening vector `d` is +Y for `up`, -Y for `down`, and `±unit(Y × wall_normal)` for `right` (+) and `left` (-), i.e. horizontal along the wall. |
+| Incut | For holds that open up: `incut_angle_deg = -atan2(facing . n_h, facing . Y)`, with `n_h` the horizontal part of the wall normal: **positive = tilted into the wall (incut), negative = tilted out toward the climber (sloping)**. It is measured against gravity, not against the wall. For holds that open another way, the same angle is measured toward `d`: `incut_angle_deg = atan2(-facing . o, facing . d)`, with `o` the unit part of the wall normal across `d` (`wall_normal - (wall_normal . d) d`, normalized). For `up` the two formulas agree. |
 
 The planner checks the conventions it can:
 
 * `height_m` against `position[1] - wall_bottom_height`;
 * `wall_angle_deg` against `wall_normal`;
-* `slope_deg` and `incut_angle_deg` against `facing`;
+* `slope_deg` and `incut_angle_deg` against `facing` (the incut toward the
+  hold's opening direction);
 * that all wall normals point to the same side.
 
 If a writer changes a sign or a reference, these checks fail loudly. They
@@ -113,7 +115,8 @@ changed its output.
 | `footprint_m` | [width, height] | no | m | extent on the wall (0 to 2 each) |
 | `facing` | [x, y, z] | yes | unit | grip-surface normal |
 | `slope_deg` | number | yes | deg | angle between `facing` and +Y |
-| `incut_angle_deg` | number | yes | deg | + incut, - sloping (see the conventions) |
+| `incut_angle_deg` | number | yes | deg | + incut, - sloping, toward the opening direction (see the conventions) |
+| `opening_direction` | `up` / `right` / `down` / `left` / `unknown` | yes | | which way the grip surface opens; `unknown`, `null` or no key = `up` (see the conventions). Optional key. Any other value is an error. |
 | `edge_depth_m` | number | yes | m | usable lip depth (0 to 0.3) |
 | `two_hands` | bool | yes | | whether both hands fit, which allows a match |
 | `grip_area_m2` | number | yes | m^2 | grippable area (not used yet) |
@@ -145,7 +148,6 @@ All are optional, and the planner ignores them.
 | `position_3d`, `height_3d`, `wall_normal_reconstruction` | 4.0 | position, height and wall normal in the reconstruction frame (`wall.coordinate_frame`, reconstruction units). `wall.reconstruction_to_glb` maps them to `position` and `wall_normal`. |
 | `size_3d_m`, `aabb_volume_m3`, `volume_m3` | 4.0 | axis-aligned box size and volume. They are not the same as the wall-aligned `footprint_m` and `protrusion_m`. |
 | `surface_normal` | 4.0 | meaning not agreed yet; hold_detection always writes `null` (see [open questions](#open-questions)) |
-| `opening_direction` | 4.0 | coarse direction of the grip opening; should agree with `facing`. hold_detection writes `unknown` unless a person sets it. |
 | `type_candidates` | 4.0 | all classifier proposals with their scores |
 | `color_group_id`, `route_ids` | 4.0 | color grouping and route membership |
 | `mesh_correspondence` | 4.0 | link to the nearest mesh vertex, with its distance |
@@ -333,8 +335,10 @@ hold_detection now writes 5.0 with per-hold wall normals, a metric scale from
 a measured reference length (`scripts/calibrate_planner_scene.py`), and `null`
 plus `grip_surface_metrics_unavailable` for the grip features it can't
 measure. A calibrated 3D `planner-input` scene passes the planner's checks.
-Still open: the four copies below, and `opening_direction` is always
-`unknown`.
+Still open: the four copies below. Since 2026-12-21 (hold_detection branch
+`simon`, uncommitted when written) `opening_direction` is `right`, `down` or
+`left` when the mesh shows strong evidence or a person set it, and stays
+`unknown` (= up) otherwise.
 
 * Write `"schema_version": "5.0"`.
 * Return unavailable numbers as `null` in every response, including
@@ -367,9 +371,13 @@ The planner rejects a file with a version it doesn't know rather than guessing.
 1. **`surface_normal`**: if it is the grip-surface normal, it is the same as
    `facing` and should be dropped. If not, what does it measure? hold_detection
    always writes `null` today, so the planner loses nothing by ignoring it.
-2. **`opening_direction` values**: which values, and in which frame?
-   hold_detection writes `unknown` unless a person annotates the hold (its docs
-   show `"down"`); there is no agreed list yet.
+2. **`opening_direction` values**: used since 2026-12-21, for the course
+   deadline, and not yet agreed with Dias: `up`, `right`, `down`, `left`,
+   `unknown`, in the climber's view of the wall (see the conventions). The incut of a hold
+   that opens another way than up is measured toward that direction.
+   `schema_version` stays `5.0`: files without such holds mean exactly what they
+   meant before, and an older planner rejects a file with such a hold (its incut
+   check fails) instead of misreading it.
 3. **The four exact copies**: whether 5.0 should accept `position_glb`,
    `position_3d_m`, `height_from_wall_bottom` and `is_finish` (see
    [Not in 5.0](#not-in-50-exact-copies)).

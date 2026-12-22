@@ -1,5 +1,5 @@
 # Settings used for the scanned wallC routes.
-#   python -m planner.cli tests/data/wallC_yellow_holds.json --config configs/real_routes.yaml \
+#   python -m planner.cli tests/data/route_yellow_v3.json --config configs/real_routes.yaml \
 #       --body bodies/me.json --body bodies/climber_160.json --body bodies/climber_190.json --out results/
 search:
   # Accuracy first: the admissible heuristic guarantees the cheapest beta.

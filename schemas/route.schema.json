@@ -268,6 +268,19 @@
           ],
           "default": null,
           "title": "Plane Inliers"
+        },
+        "opening_direction": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Which way the grip surface opens: up, right, down or left as the climber sees it; unknown or null = up",
+          "title": "Opening Direction"
         }
       },
       "required": [
@@ -558,6 +571,19 @@
           ],
           "default": null,
           "title": "Plane Inliers"
+        },
+        "opening_direction": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Which way the grip surface opens: up, right, down or left as the climber sees it; unknown or null = up",
+          "title": "Opening Direction"
         },
         "hold_type": {
           "anyOf": [
