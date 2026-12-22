@@ -5,20 +5,15 @@
 - [ ] **Check on real routes.** Get at least 3 complete real routes as 5.0 files
       and load each one in the planner, which runs every check in the spec.
       Compare a few hold heights with tape measurements; they should agree
-      within a few cm. Status on 2026-12-07: hold_detection's calibrated 3D
-      pipeline gave four 5.0 routes (`input/route_*.json`: wallC blue, green
-      and yellow, wallA black), and all four load. hold_detection reports
-      their heights within about 3 cm of the Polycam scans on wall C and
-      about 6 cm (max 19) on wall A, but matched hold by hold, wall C is
-      about 10% smaller than the Polycam scan; the planner now corrects that
-      (see "Wall scale"). wallA black has no feasible start (its
-      start is tape on a side wall); it is set aside for now. With the HTTP
-      API's settings (informed heuristic, 1 beta, now 500 states), the
-      scale correction, the hold rules and `dynamic_penalty` 20 of
-      2026-12-08, all three wallC routes reach the top: yellow and green
-      all static, blue with one double dyno from the start to ring 2
-      (climbers do that there). Results in `results/wallC_2026-12-08_final/`
-      (see "Climbing style").
+      within a few cm. Status on 2026-12-22: seven routes on four walls load
+      and pass every check (`tests/test_schema.py` validates each
+      `input/route_*.json` it finds): wall C yellow V3, green V1 and blue V5,
+      wall B pink V1 and white V3, wall D white V1 and wall E yellow V4, from
+      hold_detection's exports of 2026-12-21. A* reaches the top of all seven
+      (see "Results"). hold_detection reported wall C's heights within about
+      3 cm of the Polycam scans (2026-12-07); no tape measurements yet. wallA
+      black has no feasible start (its start is tape on a side wall); it is
+      set aside.
 - [ ] **Load routes by hold_detection's API contract.** Build route loading
       against the contract, not against the sample files, and regenerate
       `schemas/route.schema.json` to match it. The contract is
@@ -41,8 +36,8 @@
         another wall face.
       * Test files: hold_detection's `runs/calibrated/api_run/*.json` (full
         responses; use `.scene`) and `runs/calibrated/<wall>/route_*.json`
-        (bare scenes, copied to `input/`). The bare scenes are 2-6 MB, mostly
-        `observations`; drop those in test fixtures.
+        (bare scenes, copied to `input/`). The bare scenes are 2-9 MB, mostly
+        `observations`; the test fixtures in `tests/data/` have it emptied.
 - [ ] **Review how smears are chosen.** At each foot move the search proposes
       smear spots on the bare wall near the ideal foot position, next to the
       real footholds, and scores every option by the pose solve: joint effort,
@@ -65,15 +60,20 @@
       the center of mass's margin inside the support. Adding a term is a few
       lines in `statics.py`/`moves.py`; choosing weights needs betas judged by
       climbers. Output the metrics in `beta.json` first, then weigh them.
-- [ ] **Measured grip features (hold_detection).** hold_detection measures
-      grip features on the mesh but exports `geometry_reliable: false` for
-      every hold, so the planner uses type or size defaults everywhere
-      (see "Hold rules"). Ask hold_detection to set
-      it true for holds measured on the mesh without warning flags.
-- [ ] **Wall scale: tape-measure wall C's bolt spacing.** The planner
-      corrects hold_detection's scale itself (see "Wall scale") with a
-      spacing of 0.1694 m fitted to the Polycam scan. Replace it with a tape
-      measurement in `holds.bolt_grid_spacing_m`.
+- [x] **Measured grip features (hold_detection).** Done in hold_detection:
+      it marks holds measured on the mesh `geometry_reliable: true` (wall C:
+      324 of 769 holds), corrects their incuts for the camera's tilt, and
+      since 2026-12-21 writes each hold's opening direction
+      (`opening_direction`; the incut is measured toward it) and caps the
+      edge depth at the hold's protrusion. The planner uses these measured
+      values (see `docs/route_format.md`); other holds still use type or size
+      defaults (see "Hold rules").
+- [ ] **Wall scale: tape-measure wall C's bolt spacing.** The spacing of
+      0.1694 m was fitted to the Polycam scan (see "Wall scale"), and
+      hold_detection now uses it too. Walls B, D and E were exported with the
+      same spacing, assumed to be the same gym's grid. Replace it with a tape
+      measurement, in hold_detection's `--bolt-spacing-m` and here in
+      `holds.bolt_grid_spacing_m`.
 - [ ] **Tune on the reference betas.** The yellow and green references touch
       every hold on purpose, which a climber does not need to do, so their
       move count (13-15 against the planner's 6) is not a target. Use them to
@@ -81,6 +81,11 @@
       climbed) for move choices. Hand travel (`moves.w_travel`, off) would
       push the planner toward touching every hold; leave it off unless
       overlong reaches show up (see "Reference betas").
+- [ ] **Crossed limbs.** Nothing in the cost or the checks keeps hands or
+      feet from crossing. On 2026-12-22, 26-39% of each planner's held
+      positions had crossed hands or feet, against 0-13% in the wall C
+      human betas (`docs/results_discussion.md`). A crossing term is a
+      candidate; not built or tested.
 - [ ] **Double dyno to two holds.** A double dyno now lands both hands on one
       two-hand hold. Both hands catching two different holds is not
       generated yet.
@@ -104,7 +109,8 @@ positions and grip features, written by hold_detection's 3D pipeline or its
 `extract_holds` module; see `docs/route_format.md`) and a
 climber's body profile, it searches for the cheapest sequence of moves with
 A* and a physics-based cost, and draws it as a stick figure with the
-climber's proportions.
+climber's proportions. Sampling solvers from stable-worldmodel can plan
+instead of A*, on the same model and cost (see below).
 
 ```
 pip install -r requirements.txt
@@ -130,7 +136,49 @@ model-predictive control on the same physics), `--planner sgd|adam|pgd|auglag`
 (EXPERIMENTAL gradient solvers on a simplified surrogate of the physics),
 `--seed N`, `--solver-config my_solvers.yaml`. A* stays the default. See
 `docs/planner_selection.md`. `python -m planner.compare_planners` compares the
-planners over routes, bodies and seeds (see its docstring).
+planners over routes, bodies and seeds; `python -m planner.beta_grid` then
+draws their betas side by side, move by move, and `python -m planner.photo_report`
+draws them on the route photos (see each module's docstring).
+
+## Results
+
+`docs/results_discussion.md` (a draft for the course report) states what the
+2026-12-22 comparison found and why. Every planner lowers the cost it is
+given, and A* reached the top of all seven routes, but most betas are not
+ones a climber would choose: they take fewer, longer moves than the human
+betas, and hands or feet often cross. The cost has no term for crossed limbs,
+stability or elegance, and its weights and terms were set by hand: seven
+routes and three human betas are too little data to learn them from.
+
+## Data
+
+The route files, the results and the photos are not in this repository (the
+folders are git-ignored). They are on Google Drive:
+[`for-report/planner-data`](https://drive.google.com/drive/folders/1bsia5KknBB14_2ZzS5ixtczGhQtCD0VG?usp=drive_link).
+In that folder, the input folder is `input/` and the output folder is
+`results/`, named as here, so the paths in this README, `docs/AGENT_LOG.md`
+and `docs/results_discussion.md` also hold there.
+
+Inputs:
+
+| What | Where |
+|---|---|
+| Route files, schema 5.0 (`route_<route>.json`): one route's holds with 3D positions, grip features, start and top holds; written by hold_detection (`planner-input`, `frontal-planner-input`) | `input/`: wall C yellow V3, green V1 and blue V5; wall B pink V1 and white V3; wall D white V1; wall E yellow V4 |
+| Route photos with the holds numbered | `input/route_<route>.png` (wall C) |
+| Earlier versions of the route files | `input/<date>/` |
+| hold_detection's summaries of the 2026-12-21 wall C exports (scale, reliable holds, opening directions, capped edge depths) | `input/**/hold_detection_export_report_*.json` |
+| Human betas of the wall C routes, written by the climber who climbed them | `results/wallC_2026-12-07/static/route_<route>/correct_betas/` |
+| Body profiles: `me.json` (measured height, arm span and weight; a typical climbing coach's strength values, not measured) and two made-up climbers | `bodies/` (in this repository) |
+| Small copies of two route files for the tests (`observations` emptied) | `tests/data/` (in this repository) |
+
+Outputs:
+
+| What | Where |
+|---|---|
+| One planner run: `beta.json`, `moves.txt`, state images, animation (see "Outputs") | `results/<run>/<route>/<body>/` |
+| The final comparison (2026-12-22): seven routes, A* and five solvers, three seeds | `results/planner_comparison_2026-12-22/`: `summary.md`, `results.csv`, `plots/`, `side_by_side/`, `analysis/`, `beta_grid/review.html`, report figures in `beta_grid/report/` and `beta_grid/report_photo/` |
+| Earlier runs (tuning and checks) | the other `results/` folders; each is cited by its `docs/AGENT_LOG.md` entry |
+| HTTP API jobs | `results/api/` |
 
 ## HTTP API for the 3D demo
 
@@ -174,7 +222,7 @@ GIFs, and video.
 
 ## Outputs (per climber, under `OUT/<route>/<climber>/`)
 
-* `beta.json` (`format_version` 1.1): the cheapest beta and the alternatives.
+* `beta.json` (`format_version` 1.2): the cheapest beta and the alternatives.
   The start and every move give each limb's hold by its full ID
   (`start.contacts`, `moves[].contacts_after`: `{"hold_id", "kind"}` or null
   for a free limb). Each move has the limb,
@@ -183,7 +231,8 @@ GIFs, and video.
   named 3D joint points each; `stick_figure_segments` lists the bones). It
   also lists the holds that used default grip features and where those came
   from (`hold_default_sources`: the hold type or `generic`), the hold and file
-  warnings (`hold_warnings`, `route_warnings`) and the full config.
+  warnings (`hold_warnings`, `route_warnings`), the full config, and which
+  planner made it (`planner`: name, seed, runtime, effort counters).
 * `moves.txt`: the printed move list, e.g.
   `1. RH to 010 (static, cost 3.2, max load: LH 64%)`. `*` marks holds with
   default grip features.
@@ -201,12 +250,18 @@ GIFs, and video.
 | `wall.py` | wall surface fitted through the holds (one surface per wall face), force cones and capacities of hand/toe/heel/smear contacts |
 | `statics.py` | least-effort pose: joint angles and contact forces optimized together (SLSQP) under equilibrium, friction-cone, wall and joint-limit constraints |
 | `moves.py` | states, neighbor generation, transition costs per move type, heuristics |
-| `search.py` | lazy A* with k-best alternatives and a parallel edge evaluator |
+| `search.py` | lazy A* with k-best alternatives, a parallel edge evaluator and the static check after the search |
 | `labels.py` | technique labels (match, cut feet, dyno/deadpoint, heel hook, flag, drop knee, high step, lock-off) |
 | `viz.py` | state images, animations, two-climber comparison |
 | `config.py` | every weight and threshold, with comments; YAML overrides |
 | `cli.py` | command line |
 | `reference.py` | reads a beta written by a person (reference beta) and replays it with the planner's model |
+| `planners.py` | one interface for every planner (`--planner`): A* or a stable-worldmodel solver |
+| `solvers/` | the stable-worldmodel planners as model-predictive control on the same physics (`physics_model.py`, `env.py`, `mpc.py`), the experimental surrogate for the gradient solvers (`surrogate.py`), their settings (`config.py`) |
+| `compare_planners.py` | runs every planner over routes, bodies and seeds; `results.csv`, `summary.md`, plots, side-by-side pages |
+| `beta_grid.py` | a comparison's betas side by side, move by move: review page and report figures |
+| `photo_report.py` | the betas drawn on the route photos (each photo's camera fitted from hold_detection's data) |
+| `api.py`, `api_worker.py` | HTTP API for the 3D demo and its worker |
 
 The route format is documented in `docs/route_format.md`.
 
@@ -214,7 +269,8 @@ The route format is documented in `docs/route_format.md`.
 
 A reference beta is a route's beta written by a person, to compare with the
 planner's beta and, later, to tune the cost weights on. The format is the one
-of `results/wallC_2026-12-07/static/route_blue_v5/correct_betas/blue_v5_correct_beta.json`;
+of `results/wallC_2026-12-07/static/route_blue_v5/correct_betas/blue_v5_correct_beta.json`
+(in the output data, see "Data");
 the fields the planner reads are in `planner/reference.py`'s docstring.
 
 ```bash
@@ -307,8 +363,8 @@ elbow bend in the wallC reference poses drops from 130 deg (yellow), 45
 
 ## Wall scale
 
-hold_detection scales its scene from the wall's bolt grid, assuming 15.24 cm
-(6 in) between bolts. Matched hold by hold with the Polycam LiDAR scan, wall
+hold_detection scales its scene from the wall's bolt grid. It used to assume
+15.24 cm (6 in) between bolts. Matched hold by hold with the Polycam LiDAR scan, wall
 C (grid type `horizontal_rows`) comes out 0.900x real size (22 holds, 3 cm
 mean residual), so the climber looked 11% too big. Instead of shrinking the
 body (gravity, strength and the fixed thresholds in meters would not shrink
@@ -319,6 +375,10 @@ real / assumed spacing. Physics runs in true meters; positions in beta.json
 are mapped back (`Route.to_scene`) so they still fit `wall_upright.glb`, and
 `scene_scale` records the factor. The route warnings say when it applies.
 Grid types not in the table (wall A's diagonal grid) are left as they are.
+
+hold_detection now uses 0.1694 m itself (its commit f1799b0) and records it in
+`scale_calibration.spacing_m`, so for its current files the factor is 1 and
+nothing is scaled; the correction applies only to files exported before.
 
 ## Search heuristics
 
@@ -393,12 +453,20 @@ to the top (cost 31.1) although a static finish through hold 8 cost about 30.
 So after the search (`search.static_check`, on by default) each jump of each
 beta is checked. From the position before the jump, a search with static
 moves only (at most `search.static_check_budget`, 150 states) looks for the
-top or a later position of the same beta. If that way plus the rest of the
-beta costs less than the jump plus the rest, it replaces them. Betas are then
-ranked by cost again. Every check is listed in `beta.json` under
+top or a later position of the same beta. What it keeps is set by `search.static_check_rule`:
+
+* `any` (the default since 2026-12-22): the static way replaces the jump
+  whenever one is found, at any cost, so a jump stays only where no static way
+  was found within the budget. The planner cannot know whether the setter
+  meant a jump; this rule assumes static climbing wherever it is possible.
+* `cheaper` (the rule before): the static way replaces the jump only if it
+  plus the rest of the beta costs less than the jump plus the rest.
+
+Betas are then ranked by cost again. The solvers use the same check with
+their own search. Every check is listed in `beta.json` under
 `search.static_check`.
 
-wallC blue, 2026-12-21 (route files from hold_detection with the opening
+wallC blue, 2026-12-21 (rule `cheaper`; route files from hold_detection with the opening
 direction and the depth cap, `bodies/me.json`, informed heuristic, 500 states,
 1 beta, 14 workers; `results/astar_static_check_2026-12-21/`):
 
