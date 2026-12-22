@@ -1,9 +1,10 @@
 """
 Command-line entry point.
 
-    python -m planner.cli tests/data/wallC_yellow_holds.json --body bodies/me.json --out results/
+    python -m planner.cli tests/data/route_yellow_v3.json --body bodies/me.json --out results/
     python -m planner.cli ROUTE --body bodies/climber_160.json --body bodies/climber_190.json --out results/
     python -m planner.cli ROUTE --body bodies/me.json --heuristic informed --unreliable-above 3.0
+    python -m planner.cli ROUTE --body bodies/me.json --planner cem --seed 1 --solver-config configs/solvers.yaml
 
 For every body it writes, under OUT/<route>/<body>/:
     beta.json        cheapest beta + alternatives, every cost term, labels, loads
@@ -29,12 +30,14 @@ from planner.config import PlannerConfig, load_config
 from planner.labels import label_move
 from planner.moves import Move, MoveModel, State, state_str
 from planner.schema import RouteFormatError, load_route
-from planner.search import Beta, SearchResult, search
+from planner.planners import DESCRIPTIONS, EXPERIMENTAL, PLANNERS, plan
+from planner.search import Beta, SearchResult
 
 
 # Version of the beta.json layout. Bump the major number when a field the web app
 # reads changes meaning or disappears; bump the minor number when fields are added.
-BETA_FORMAT_VERSION = "1.1"
+# 1.2: "planner" block (which planner made the betas, seed, runtime, effort counters).
+BETA_FORMAT_VERSION = "1.2"
 
 
 def contacts_dict(state: State) -> dict[str, dict | None]:
@@ -160,7 +163,8 @@ def beta_dict(model: MoveModel, beta: Beta, labels: list[tuple[list[str], dict]]
                 moves=moves)
 
 
-def write_outputs(model: MoveModel, res: SearchResult, outdir: Path, images: bool, anim: bool, fmt: str) -> dict:
+def write_outputs(model: MoveModel, res: SearchResult, outdir: Path, images: bool, anim: bool, fmt: str,
+                  planner_meta: dict | None = None) -> dict:
     """
     Write beta.json, moves.txt, state images and the animation for one climber.
 
@@ -171,6 +175,7 @@ def write_outputs(model: MoveModel, res: SearchResult, outdir: Path, images: boo
         images (bool): write per-state images.
         anim (bool): write the animation.
         fmt (str): "gif" or "mp4".
+        planner_meta (dict | None): planner metadata from planner.planners.plan (written as "planner").
 
     Returns:
         dict: the JSON written to beta.json.
@@ -190,6 +195,7 @@ def write_outputs(model: MoveModel, res: SearchResult, outdir: Path, images: boo
     out = dict(
         format_version=BETA_FORMAT_VERSION,
         route=model.route.name, body=model.sk.summary(), search=dict(message=res.message, **res.stats),
+        planner=planner_meta,
         # Pairs of pose "joints" names to connect with lines to draw the stick figure.
         stick_figure_segments=[list(seg) for seg in STICK_SEGMENTS],
         route_warnings=list(model.route.warnings),
@@ -212,7 +218,10 @@ def write_outputs(model: MoveModel, res: SearchResult, outdir: Path, images: boo
             prev = mv.pose_end
         out["best_partial"] = beta_dict(model, res.best_partial, labs)
     (outdir / "beta.json").write_text(json.dumps(out, indent=1), encoding="utf-8")
-    lines = [f"{model.sk.profile.name} on {model.route.name}: {res.message}"]
+    who = ""
+    if planner_meta is not None:
+        who = f" [{planner_meta['planner']}" + (", EXPERIMENTAL" if planner_meta.get("experimental") else "") + "]"
+    lines = [f"{model.sk.profile.name} on {model.route.name}{who}: {res.message}"]
     for b, labs in zip(res.betas, all_labels):
         lines.append(f"\nBeta {b.rank}: total cost {b.cost:.1f}, {len(b.moves)} moves")
         lines.append(f"0. start {state_str(b.start_state, model.holds)} (cost {b.start_cost:.1f}, "
@@ -265,6 +274,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--heuristic-weight", type=float, help="multiplies the heuristic (>1 = faster, less optimal)")
     ap.add_argument("--style", choices=["static", "dynamic"],
                     help="climbing style: static (default; dynos only where needed) or dynamic (dynos whenever possible)")
+    ap.add_argument("--planner", choices=PLANNERS, default="astar",
+                    help="planner: " + "; ".join(f"{k} = {v}" for k, v in DESCRIPTIONS.items())
+                    + f". {', '.join(EXPERIMENTAL)} are EXPERIMENTAL (they optimize a simplified surrogate "
+                      "of the physics; every executed move is still checked with the real physics)")
+    ap.add_argument("--seed", type=int, help="random seed of the sampling and gradient planners (default 0)")
+    ap.add_argument("--solver-config", metavar="YAML",
+                    help="YAML overriding planner/solvers/config.py (MPC horizon, sample counts, ...)")
     ap.add_argument("--unreliable-above", type=float, metavar="M",
                     help="treat grip features of holds higher than M meters as unreliable (use defaults)")
     ap.add_argument("--format", choices=["gif", "mp4"], help="animation format")
@@ -290,6 +306,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.unreliable_above is not None:
         cfg.holds.unreliable_above_height_m = args.unreliable_above
     workers = args.workers if args.workers is not None else default_workers()
+    solver_cfg = None
+    if args.planner != "astar":
+        from planner.solvers.config import load_solver_config
+
+        solver_cfg = load_solver_config(args.solver_config)
     try:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
@@ -307,9 +328,11 @@ def main(argv: list[str] | None = None) -> int:
     for bp in args.body:
         profile = load_body(bp)
         model = MoveModel(route, profile, cfg)
+        effort = (f"search budget {cfg.search.max_states} states" if args.planner == "astar" else
+                  f"planner {args.planner}{' (EXPERIMENTAL)' if args.planner in EXPERIMENTAL else ''}, "
+                  f"seed {0 if args.seed is None else args.seed}")
         print(f"\n== {profile.name}: {profile.height_m:.2f} m, span {profile.arm_span_m:.2f} m, "
-              f"{profile.weight_kg:.0f} kg (search budget {cfg.search.max_states} states, {workers} workers, "
-              f"{cfg.rules.style} style)")
+              f"{profile.weight_kg:.0f} kg ({effort}, {workers} workers, {cfg.rules.style} style)")
         fin = model.finish_check()
         if not fin["ok"]:
             top = model.holds[model.top]
@@ -318,10 +341,12 @@ def main(argv: list[str] | None = None) -> int:
                   f"({', '.join(fin['reasons'][:3])}). Its grip features are {feats}: incut {top.incut_deg:.0f} deg, "
                   f"edge {top.edge_depth_m * 1000:.0f} mm, facing {np.round(top.facing, 2).tolist()}. "
                   f"The search will likely not reach the goal.")
-        res = search(model, log=print, workers=workers)
+        out = plan(route, profile, args.planner, cfg, seed=args.seed, solver_cfg=solver_cfg, workers=workers,
+                   log=print, model=model)
+        res = out.result
         res.stats["finish_check"] = fin
         write_outputs(model, res, out_root / profile.name, not args.no_images, not args.no_animation,
-                      cfg.viz.animation_format)
+                      cfg.viz.animation_format, planner_meta=out.meta)
         models.append(model)
         bests.append(res.betas[0] if res.betas else None)
     if len(models) >= 2:

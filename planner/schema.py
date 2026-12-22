@@ -41,10 +41,15 @@ SOURCE_HOLD_FIELDS: frozenset[str] = frozenset({
     "object_kind", "observation_ids", "observation_count", "reference_frame_id",
     "position_2d_normalized", "size_2d_normalized",
     "position_3d", "height_3d", "wall_normal_reconstruction",
-    "size_3d_m", "aabb_volume_m3", "volume_m3", "surface_normal", "opening_direction",
+    "size_3d_m", "aabb_volume_m3", "volume_m3", "surface_normal",
     "type_candidates", "color_group_id", "route_ids", "mesh_correspondence", "ground_truth_match",
 })
 SCHEMA_PATH = Path(__file__).resolve().parent.parent / "schemas" / "route.schema.json"
+
+# Which way a hold's grip surface opens, as a climber facing the wall sees it. "unknown" (what
+# hold_detection writes when it has no evidence) and a missing value mean "up". incut_angle_deg is
+# measured toward the opening direction: see opening_vector and _incut_from_facing.
+OPENING_DIRECTIONS: tuple[str, ...] = ("up", "right", "down", "left")
 
 Vec3 = tuple[float, float, float]
 
@@ -104,6 +109,24 @@ class HoldModel(BaseModel):
     surface_area_m2: float | None = None
     wall_like_area_frac: float | None = None
     plane_inliers: int | None = None
+    opening_direction: str | None = Field(default=None, description="Which way the grip surface opens: up, right, "
+                                          "down or left as the climber sees it; unknown or null = up")
+
+    @field_validator("opening_direction")
+    @classmethod
+    def _opening_known(cls, v: str | None) -> str | None:
+        """
+        Validate that the opening direction is one the planner knows.
+
+        Args:
+            v (str | None): opening direction.
+
+        Returns:
+            str | None: the value.
+        """
+        if v is not None and v not in (*OPENING_DIRECTIONS, "unknown"):
+            raise ValueError(f"opening_direction must be one of {OPENING_DIRECTIONS} or 'unknown', got {v!r}")
+        return v
 
     @field_validator("facing")
     @classmethod
@@ -315,13 +338,13 @@ def _cross_checks(route: RouteFileModel, source: str) -> list[str]:
                 errors.append(f"{tag}: slope_deg={h.slope_deg:.2f} but angle(facing,+Y)={slope:.2f}")
             n = np.asarray(h.wall_normal, float)
             nh = np.array([n[0], 0.0, n[2]])
-            if np.linalg.norm(nh) > 1e-6 and h.incut_angle_deg is not None:
-                nh /= np.linalg.norm(nh)
-                inc = -math.degrees(math.atan2(float(f @ nh), float(f[1])))
+            direction = opening_of(h)
+            if (np.linalg.norm(nh) > 1e-6 or direction != "up") and h.incut_angle_deg is not None:
+                inc = _incut_from_facing(f, n / np.linalg.norm(n), direction)
                 if abs(inc - h.incut_angle_deg) > 1.0:
                     errors.append(
-                        f"{tag}: incut_angle_deg={h.incut_angle_deg:.2f} but facing gives {inc:.2f}; "
-                        "the incut sign convention (+ = into the wall) changed?"
+                        f"{tag}: incut_angle_deg={h.incut_angle_deg:.2f} but facing gives {inc:.2f} "
+                        f"(opening {direction}); the incut sign convention (+ = into the wall) changed?"
                     )
         if h.id in route.start_hold_ids and not h.is_start:
             pass  # schema 0.1 files leave is_start false; start_hold_ids is authoritative
@@ -501,22 +524,81 @@ class Route:
         return pivot + (p - pivot) / self.scale
 
 
-def _incut_from_facing(facing: np.ndarray, normal: np.ndarray) -> float:
+def opening_of(h: HoldModel) -> str:
     """
-    Compute the incut angle from a facing vector, with the file's convention.
+    The direction a file's hold opens toward: its opening_direction, with "unknown" and a
+    missing value read as "up".
+
+    Args:
+        h (HoldModel): hold from the file.
+
+    Returns:
+        str: one of OPENING_DIRECTIONS.
+    """
+    v = getattr(h, "opening_direction", None)
+    return v if v in OPENING_DIRECTIONS else "up"
+
+
+def opening_vector(direction: str, normal: np.ndarray) -> np.ndarray:
+    """
+    The unit direction a grip surface opening toward `direction` faces, as hold_detection
+    defines it (extract_holds.opening_vector): "up" and "down" along gravity (+Y), "right" and
+    "left" horizontal along the wall, as seen by a climber facing it.
+
+    Args:
+        direction (str): one of OPENING_DIRECTIONS.
+        normal (np.ndarray): unit wall normal toward the climber.
+
+    Returns:
+        np.ndarray: (3,) unit vector.
+    """
+    up = np.array([0.0, 1.0, 0.0])
+    if direction == "up":
+        return up
+    if direction == "down":
+        return -up
+    horizontal = np.cross(up, normal)
+    if np.linalg.norm(horizontal) < 1e-6:  # roof or floor: hold_detection's fallback
+        horizontal = np.cross(up, np.array([1.0, 0.0, 0.0]))
+    horizontal /= np.linalg.norm(horizontal)
+    if direction == "right":
+        return horizontal
+    if direction == "left":
+        return -horizontal
+    raise ValueError(f"unknown opening direction {direction!r}")
+
+
+def _incut_from_facing(facing: np.ndarray, normal: np.ndarray, direction: str = "up") -> float:
+    """
+    Compute the incut angle from a facing vector, with the file's convention: how far the
+    facing turns from the opening direction back toward the wall (+) or away from it (-).
+
+    For "up" the opening direction is +Y and the angle is measured against the horizontal
+    part of the wall normal (as since schema 0.1). For the other directions it is measured
+    against the part of the wall normal across the direction (hold_detection's
+    extract_holds.incut_toward).
 
     Args:
         facing (np.ndarray): unit grip-surface normal.
         normal (np.ndarray): unit wall normal.
+        direction (str): the opening direction, one of OPENING_DIRECTIONS.
 
     Returns:
         float: incut angle in degrees (+ tilted into the wall, - tilted out).
     """
-    nh = np.array([normal[0], 0.0, normal[2]])
-    if np.linalg.norm(nh) < 1e-9:
-        return 0.0
-    nh /= np.linalg.norm(nh)
-    return -math.degrees(math.atan2(float(facing @ nh), float(facing[1])))
+    if direction == "up":
+        nh = np.array([normal[0], 0.0, normal[2]])
+        if np.linalg.norm(nh) < 1e-9:
+            return 0.0
+        nh /= np.linalg.norm(nh)
+        return -math.degrees(math.atan2(float(facing @ nh), float(facing[1])))
+    toward = opening_vector(direction, normal)
+    out = normal - (normal @ toward) * toward
+    if np.linalg.norm(out) < 1e-6:  # the wall faces along the direction: hold_detection's fallback
+        horizontal = opening_vector("right", normal)
+        out = -np.cross(normal, horizontal)
+    out /= np.linalg.norm(out)
+    return math.degrees(math.atan2(-float(facing @ out), float(facing @ toward)))
 
 
 def _type_default_label(h: HoldModel, defaults: HoldDefaults) -> str | None:
@@ -613,7 +695,7 @@ def resolve_hold(h: HoldModel, defaults: HoldDefaults, role_start: bool, role_to
     if h.incut_angle_deg is not None and measured_incut:
         incut = float(h.incut_angle_deg)
     elif measured_incut:
-        incut = _incut_from_facing(facing, normal)
+        incut = _incut_from_facing(facing, normal, opening_of(h))
     else:
         incut = float(fallback["incut_angle_deg"])
         used.append("incut_angle_deg")

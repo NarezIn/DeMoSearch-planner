@@ -108,10 +108,10 @@ climber's proportions.
 
 ```
 pip install -r requirements.txt
-python -m planner.cli tests/data/wallC_yellow_holds.json --body bodies/me.json --out results/
+python -m planner.cli tests/data/route_yellow_v3.json --body bodies/me.json --out results/
 python -m planner.cli ROUTE --body bodies/climber_160.json --body bodies/climber_190.json --out results/
 # settings for the scanned wallC routes (admissible heuristic, high holds use default grip features; slow):
-python -m planner.cli tests/data/wallC_yellow_holds.json --config configs/real_routes.yaml \
+python -m planner.cli tests/data/route_yellow_v3.json --config configs/real_routes.yaml \
     --body bodies/me.json --body bodies/climber_160.json --body bodies/climber_190.json --out results/
 python -m pytest                      # all tests (the search tests take several minutes)
 python -m pytest -m "not slow"        # fast tests only
@@ -123,6 +123,14 @@ Useful CLI options: `--budget N` (max states expanded), `--alternatives K`,
 `--unreliable-above M` (grip features of holds above M meters fall back to defaults),
 `--config my.yaml` (override any value in `planner/config.py`),
 `--format gif|mp4`, `--no-images`, `--no-animation`.
+
+Alternative planners (optional, `pip install -r requirements-solvers.txt`):
+`--planner cem|icem|mppi|ps` (sampling solvers from stable-worldmodel, run as
+model-predictive control on the same physics), `--planner sgd|adam|pgd|auglag`
+(EXPERIMENTAL gradient solvers on a simplified surrogate of the physics),
+`--seed N`, `--solver-config my_solvers.yaml`. A* stays the default. See
+`docs/planner_selection.md`. `python -m planner.compare_planners` compares the
+planners over routes, bodies and seeds (see its docstring).
 
 ## HTTP API for the 3D demo
 
@@ -326,6 +334,17 @@ Grid types not in the table (wall A's diagonal grid) are left as they are.
 * With `informed`, progress blends the higher hand's height with the body's
   height (center of mass of the optimized pose, `informed_com_weight` 0.5), so
   moves that bring the body up count as progress, not only hand moves.
+* The `informed` estimate is multiplied by `search.informed_scale` (1.4, since
+  2026-12-21). The route files exported that day made start poses cheaper, so
+  the typical move cost fell (wallC green 4.74 to 3.33) and the estimate with
+  it. The search then spread out like the admissible one: yellow and green
+  found no beta in 500 states. With 1.4, yellow, green and blue reach a beta
+  in 39, 91 and 3 states (`results/astar_hweight14_2026-12-21/`; blue's beta is
+  the same as with 1.0). A larger estimate makes the search greedier, so the
+  beta may cost more than the cheapest; the static check (below) covers that
+  only for jumps. An estimate that calibrates itself, or an anytime search
+  that lowers the scale step by step, would replace this number; neither is
+  built.
 
 ## Wall faces
 
@@ -343,7 +362,14 @@ the holds' wall points by up to 6.5 cm and its normals were off by 29°
 
 ## Dynamic moves
 
-Dynamic moves are tried only when no static move reaches the hold:
+The planner takes **the least dynamic move that works, judged for each
+hold**: a static move if one reaches the hold; otherwise a one-hand jump,
+tried in the order of the table below (`deadpoint` to `full_dyno`, the first
+that works is kept); a `double_dyno` only to a hold that no one-hand move
+reaches. Between different holds the cost decides. Climbers use both kinds of
+jump: on wallC blue a one-hand dyno to ring 1 and a double dyno to ring 2 are
+both real betas. This order is the project's preference (the user's choice,
+2026-12-21), not a rule of climbing.
 
 | `move_type` | What happens |
 |---|---|
@@ -355,6 +381,38 @@ Dynamic moves are tried only when no static move reaches the hold:
 
 After a `dyno` or `full_dyno` the free hand grabs a hold before the other
 hand moves again.
+
+### Static check after the search
+
+The order above is judged one hold at a time. It does not compare a jump with
+a static sequence through other holds, and with the informed heuristic the
+search returns the first betas it completes, so a beta could still jump where
+static climbing costs less. On 2026-12-21 wallC blue ended with a double dyno
+to the top (cost 31.1) although a static finish through hold 8 cost about 30.
+
+So after the search (`search.static_check`, on by default) each jump of each
+beta is checked. From the position before the jump, a search with static
+moves only (at most `search.static_check_budget`, 150 states) looks for the
+top or a later position of the same beta. If that way plus the rest of the
+beta costs less than the jump plus the rest, it replaces them. Betas are then
+ranked by cost again. Every check is listed in `beta.json` under
+`search.static_check`.
+
+wallC blue, 2026-12-21 (route files from hold_detection with the opening
+direction and the depth cap, `bodies/me.json`, informed heuristic, 500 states,
+1 beta, 14 workers; `results/astar_static_check_2026-12-21/`):
+
+| | Before | With the static check |
+|---|---|---|
+| moves | double dyno to ring 2, left heel on ring 1, double dyno to the top | double dyno to ring 2, left heel on ring 1, left hand to hold 8, right foot smear, left hand to the top, right hand matches |
+| cost | 75.27 | 74.24 |
+| time | 41 s (23 states) | 41 s + 112 s for the check |
+
+The check of the first double dyno takes most of the 112 s: no static way
+exists from the start, so that search uses its whole budget of 150 states.
+The climber's finish (right hand on hold 8, then a jump with the left hand to
+the top) is still rejected: the catch on the top needs 105% of its capacity,
+and the top hold has default grip features.
 
 ### Climbing style
 

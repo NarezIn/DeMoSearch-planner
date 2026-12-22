@@ -11,21 +11,28 @@ physics for most neighbors that are never needed.
 k-best: each state may be expanded up to n_alternatives times (by different
 paths, without revisiting states), so the first n_alternatives goal arrivals
 are the cheapest beta and the next alternatives.
+
+Static check (search.static_check): after the search, each jump in a beta is
+compared with static sequences from the position before it (_prefer_static);
+search.static_check_rule says which way is kept.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import heapq
 import itertools
 import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
+from typing import Callable
 
 from planner.moves import Candidate, Move, MoveModel, State
 from planner.statics import PoseResult
 
 _WORKER: MoveModel | None = None
+JUMPS = ("deadpoint", "dyno", "dyno_cut", "full_dyno", "double_dyno")  # dynamic move types
 
 
 def _init_worker(route, profile, cfg) -> None:
@@ -122,10 +129,14 @@ class _Evaluator:
         if cand.kind == "hand":  # landings where the other hand lets go
             other = "RH" if cand.limbs[0] == "LH" else "LH"
             keys += [b.with_limb(other, None), cut.with_limb(other, None)]
-        poses = {k: m.pose_cache[k] for k in keys if k in m.pose_cache}
         rkeys = [(b, cand.limbs[0])] if cand.kind in ("hand", "foot") else []
         if cand.kind == "double_dyno":
             rkeys = [(state.with_limb(h, (cand.target, "hand")), h) for h in ("LH", "RH")]
+            for h, other in (("LH", "RH"), ("RH", "LH")):  # one-hand landings it is checked against
+                one = state.with_limb(h, (cand.target, "hand"))
+                one_cut = one.with_limb("LF", None).with_limb("RF", None)
+                keys += [one, one_cut, one.with_limb(other, None), one_cut.with_limb(other, None)]
+        poses = {k: m.pose_cache[k] for k in keys if k in m.pose_cache}
         reach = {k: m.reach_cache[k] for k in rkeys if k in m.reach_cache}
         ids = {e[0] for e in state if e} | ({cand.target} if cand.target else set())
         smears = {i: m.holds[i] for i in ids if m.holds[i].is_smear}
@@ -276,7 +287,8 @@ def _candidate_state(state: State, cand: Candidate) -> State:
 def search(model: MoveModel, max_states: int | None = None, n_alternatives: int | None = None,
            log=None, workers: int | None = None) -> SearchResult:
     """
-    Find the cheapest beta and alternatives with lazy A*.
+    Find the cheapest beta and alternatives with lazy A*, then compare each beta's
+    jumps with static sequences (search.static_check, see _prefer_static).
 
     Args:
         model (MoveModel): route + climber model.
@@ -290,13 +302,20 @@ def search(model: MoveModel, max_states: int | None = None, n_alternatives: int 
     """
     ev = _Evaluator(model, model.cfg.search.workers if workers is None else workers)
     try:
-        return _search(model, max_states, n_alternatives, log, ev)
+        edge_cache: dict[tuple, list[Move]] = {}
+        result = _search(model, max_states, n_alternatives, log, ev, edge_cache=edge_cache)
+        if result.betas and model.cfg.search.static_check:
+            _prefer_static(model, result, log, ev, edge_cache)
+        return result
     finally:
         ev.close()
 
 
 def _search(model: MoveModel, max_states: int | None, n_alternatives: int | None, log,
-            ev: _Evaluator) -> SearchResult:
+            ev: _Evaluator, edge_cache: dict | None = None,
+            starts: list[tuple[State, PoseResult]] | None = None,
+            is_goal: Callable[[State], bool] | None = None, static_only: bool = False,
+            avoid: set[State] | None = None) -> SearchResult:
     """
     The A* loop (see search()).
 
@@ -306,6 +325,13 @@ def _search(model: MoveModel, max_states: int | None, n_alternatives: int | None
         n_alternatives (int | None): number of betas.
         log (callable | None): progress printer.
         ev (_Evaluator): edge evaluator.
+        edge_cache (dict | None): evaluated edges, (state, candidate key) -> moves; shared
+            with later searches on the same model so they reuse the work. None = a new one.
+        starts (list[tuple[State, PoseResult]] | None): start positions; None = the
+            route's start positions (model.start_states()).
+        is_goal (Callable[[State], bool] | None): goal test; None = both hands on the top.
+        static_only (bool): use static moves only (no jumps).
+        avoid (set[State] | None): positions the search may not enter.
 
     Returns:
         SearchResult: betas and statistics.
@@ -315,7 +341,9 @@ def _search(model: MoveModel, max_states: int | None, n_alternatives: int | None
     max_states = max_states or sp.max_states
     k = n_alternatives or sp.n_alternatives
     t0 = time.perf_counter()
-    starts = model.start_states()
+    starts = model.start_states() if starts is None else starts
+    is_goal = model.is_goal if is_goal is None else is_goal
+    avoid = avoid or set()
     if not starts:
         return SearchResult([], 0, False, stats=dict(model.stats), message="no feasible start position")
     labels: list[_Label] = []
@@ -328,7 +356,7 @@ def _search(model: MoveModel, max_states: int | None, n_alternatives: int | None
         labels.append(_Label(st, w_end * pose.cost, -1, None, pose, 0))
         heapq.heappush(heap, (labels[-1].g + model.heuristic(st, pose.com), next(seq), 0, len(labels) - 1))
     expansions: dict[State, int] = {}
-    edge_cache: dict[tuple, list[Move]] = {}
+    edge_cache = {} if edge_cache is None else edge_cache
     cand_cache: dict[State, list[Candidate]] = {}
     goals: list[int] = []
     expanded = 0
@@ -363,7 +391,9 @@ def _search(model: MoveModel, max_states: int | None, n_alternatives: int | None
                 on_path = {labels[i].state for i in _path(labels, li)}
                 for mv in moves:
                     b = mv.state_to
-                    if expansions.get(b, 0) >= k or b in on_path:
+                    if static_only and mv.move_type in JUMPS:
+                        continue
+                    if expansions.get(b, 0) >= k or b in on_path or b in avoid:
                         continue
                     labels.append(_Label(b, lab.g + mv.cost, li, mv, mv.pose_end, lab.depth + 1))
                     heapq.heappush(heap, (labels[-1].g + model.heuristic(b, mv.pose_end.com), next(seq), 0,
@@ -375,7 +405,7 @@ def _search(model: MoveModel, max_states: int | None, n_alternatives: int | None
         if n >= k:
             continue
         expansions[lab.state] = n + 1
-        if model.is_goal(lab.state):
+        if is_goal(lab.state):
             goals.append(li)
             if log:
                 log(f"  beta {len(goals)} found: cost {lab.g:.2f}, {lab.depth} moves, {expanded} states expanded")
@@ -398,6 +428,8 @@ def _search(model: MoveModel, max_states: int | None, n_alternatives: int | None
             cands = model.candidates(lab.state, lab.pose)
             cand_cache[lab.state] = cands
         for cand in cands:
+            if static_only and cand.kind == "double_dyno":
+                continue
             b_est = _candidate_state(lab.state, cand)
             # The edge's end pose is unknown until it is evaluated; the current pose stands in.
             heapq.heappush(heap, (lab.g + lb + model.heuristic(b_est, lab.pose.com), next(seq), 1, (li, cand)))
@@ -418,3 +450,135 @@ def _search(model: MoveModel, max_states: int | None, n_alternatives: int | None
     else:
         msg = "no beta exists under the current rules and limits"
     return SearchResult(betas, expanded, exhausted, stats=stats, best_partial=partial, message=msg)
+
+
+def _splice(moves: list[Move], i: int, way: list[Move]) -> list[Move]:
+    """
+    A beta's moves with moves[i:] replaced by another way from the same position.
+
+    The way starts where moves[i] starts and ends either on the top or at a position the
+    beta reaches later; in the second case the beta's moves after that position follow.
+
+    Args:
+        moves (list[Move]): the beta's moves.
+        i (int): index of the first replaced move.
+        way (list[Move]): the other way (not empty).
+
+    Returns:
+        list[Move]: the new moves.
+    """
+    end = way[-1].state_to
+    later = [j for j in range(i, len(moves)) if moves[j].state_to == end]
+    tail = moves[later[0] + 1:] if later else []
+    return moves[:i] + list(way) + tail
+
+
+def static_way_wins(rule: str, cost_static: float, cost_with_jump: float) -> bool:
+    """
+    Whether the static check replaces a jump with the static way it found
+    (search.static_check_rule).
+
+    Args:
+        rule (str): "any" (a static way always wins) or "cheaper" (only if it costs less).
+        cost_static (float): the static way plus the rest of the beta.
+        cost_with_jump (float): the jump plus the rest of the beta.
+
+    Returns:
+        bool: True to replace the jump.
+    """
+    if rule == "any":
+        return True
+    if rule == "cheaper":
+        return cost_static < cost_with_jump
+    raise ValueError(f"search.static_check_rule must be 'any' or 'cheaper', got {rule!r}")
+
+
+def _prefer_static(model: MoveModel, result: SearchResult, log, ev: _Evaluator, edge_cache: dict) -> None:
+    """
+    Replace a beta's jumps with static sequences (search.static_check; which way is kept:
+    search.static_check_rule, static_way_wins).
+
+    The search prefers static moves one hold at a time: a jump is tried only for a hold no
+    static move reaches (MoveModel._eval_hand, _eval_double_dyno). It does not compare a
+    jump with a static sequence through other holds, and with the informed heuristic it
+    returns the first betas it completes. On wallC blue (2026-12-21) the beta ended with a
+    double dyno to the top (cost 31.1) although a static finish through hold 8 cost 29.6.
+
+    For each jump of each beta, first to last, a search with static moves only starts from
+    the position before the jump (at most search.static_check_budget states, positions the
+    beta passed earlier excluded) and stops at the top or at a later position of the beta.
+    With static_check_rule "any" (default since 2026-12-22) that way replaces the jump and
+    the rest it skips, at any cost; with "cheaper", only if it plus the rest of the beta
+    costs less than the jump and the rest. The betas are then ranked by cost again and duplicates dropped. The
+    result is changed in place; result.stats["static_check"] lists every check.
+
+    Args:
+        model (MoveModel): route + climber model.
+        result (SearchResult): the search's result (with betas).
+        log (callable | None): progress printer.
+        ev (_Evaluator): edge evaluator (its worker pool is reused).
+        edge_cache (dict): the search's evaluated edges (reused).
+
+    Returns:
+        None
+    """
+    sp = model.cfg.search
+    t0 = time.perf_counter()
+    checks: list[dict] = []
+    betas: list[Beta] = []
+    for beta in result.betas:
+        moves = list(beta.moves)
+        i = 0
+        while i < len(moves):
+            mv = moves[i]
+            if mv.move_type not in JUMPS:
+                i += 1
+                continue
+            before = moves[i - 1].pose_end if i > 0 else beta.start_pose
+            later = {m.state_to for m in moves[i:]}
+            earlier = ({beta.start_state} | {m.state_to for m in moves[:i]}) - {mv.state_from}
+            sub = _search(model, sp.static_check_budget, 1, None, ev, edge_cache=edge_cache,
+                          starts=[(mv.state_from, before)],
+                          is_goal=lambda s, later=later: model.is_goal(s) or s in later,
+                          static_only=True, avoid=earlier)
+            old = sum(m.cost for m in moves[i:])
+            rec = dict(beta=beta.rank, move=i + 1, move_type=mv.move_type, to_hold=mv.to_hold,
+                       states_expanded=sub.expanded, cost_with_jump=round(old, 3),
+                       static_moves=None, cost_static=None, replaced=False)
+            if sub.betas:
+                way = sub.betas[0].moves
+                spliced = _splice(moves, i, way)
+                new = sum(m.cost for m in spliced[i:])
+                rec.update(static_moves=len(way), cost_static=round(new, 3),
+                           replaced=static_way_wins(sp.static_check_rule, new, old))
+            checks.append(rec)
+            what = f"beta {beta.rank} move {i + 1} ({mv.move_type} to {(mv.to_hold or '-')[-6:]})"
+            if rec["replaced"]:
+                if log:
+                    log(f"  static check: {what} replaced by {len(way)} static moves, cost {old:.2f} -> "
+                        f"{new:.2f} ({sub.expanded} states)")
+                moves = spliced
+                i += len(way)
+                continue
+            if log:
+                why = (f"the static way costs {rec['cost_static']:.2f} against {old:.2f}" if sub.betas
+                       else f"no static way within {sp.static_check_budget} states" if sub.budget_exhausted
+                       else "no static way")
+                log(f"  static check: {what} kept: {why} ({sub.expanded} states)")
+            i += 1
+        betas.append(dataclasses.replace(beta, moves=moves, cost=beta.start_cost + sum(m.cost for m in moves)))
+    ranked: list[Beta] = []
+    seen = set()
+    for beta in sorted(betas, key=lambda b: b.cost):
+        key = (beta.start_state, tuple(m.state_to for m in beta.moves))
+        if key not in seen:
+            seen.add(key)
+            ranked.append(dataclasses.replace(beta, rank=len(ranked) + 1))
+    result.betas = ranked
+    result.stats.update(model.stats)
+    result.stats["static_check"] = checks
+    result.stats["static_check_seconds"] = round(time.perf_counter() - t0, 1)
+    n = sum(c["replaced"] for c in checks)
+    if n:
+        result.message = (f"found {len(ranked)} beta(s); best cost {ranked[0].cost:.2f} "
+                          f"(static check replaced {n} jump{'s' if n > 1 else ''})")

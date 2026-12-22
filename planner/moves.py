@@ -411,7 +411,8 @@ class MoveModel:
 
     def heuristic(self, state: State, com: np.ndarray | None = None) -> float:
         """
-        Estimate of the remaining cost (search.heuristic picks which one).
+        A*'s estimate of the remaining cost (search.heuristic picks which one). The
+        informed estimate is scaled by search.informed_scale; the admissible one is not.
 
         Args:
             state (State): state.
@@ -422,7 +423,7 @@ class MoveModel:
             float: estimate (times heuristic_weight).
         """
         if self.cfg.search.heuristic == "informed" and self.typical_move_cost is not None:
-            return self.informed_heuristic(state, com)
+            return self.cfg.search.informed_scale * self.informed_heuristic(state, com)
         return self.admissible_heuristic(state)
 
     def informed_heuristic(self, state: State, com: np.ndarray | None = None) -> float:
@@ -651,6 +652,10 @@ class MoveModel:
         hands_on = [h for h in HANDS if state.get(h)]
         feet_on = [f for f in FEET if state.get(f)]
         down = rules.max_downclimb_m
+        # A one-hand dyno that cuts the feet (dyno_cut, full_dyno) does not need the
+        # feet to stay in reach of the target: the landing pose and the jump physics
+        # decide (MoveModel._eval_hand).
+        cut_dyno = bool(rules.allow_dynamic and rules.allow_cut_feet and feet_on)
         # hand moves (a hand that let go in a dyno grabs again from here)
         for h in HANDS:
             other = "RH" if h == "LH" else "LH"
@@ -658,6 +663,9 @@ class MoveModel:
                 continue  # the only hand on the wall stays until the free hand has grabbed
             cur = state.hold(h)
             opts = []
+            # Targets beyond the feet's reach, open only to dynos that cut the feet. Kept
+            # apart so that they never take the place of a target within the feet's reach.
+            far = []
             for hid in self.hand_ids:
                 if hid == cur:
                     continue
@@ -670,12 +678,14 @@ class MoveModel:
                     continue
                 if state.get(other) and np.linalg.norm(t - P[other]) > self.hand_span + self.dyn_extra:
                     continue
-                if any(np.linalg.norm(t - P[f]) > self.body_reach + self.dyn_extra for f in feet_on):
+                beyond_feet = any(np.linalg.norm(t - P[f]) > self.body_reach + self.dyn_extra for f in feet_on)
+                if beyond_feet and not cut_dyno:
                     continue
                 ref = P[h] if cur is not None else P[other]  # a free hand starts near the other hand
-                opts.append((-(t[1]), float(np.linalg.norm(t - ref)), hid))
+                (far if beyond_feet else opts).append((-(t[1]), float(np.linalg.norm(t - ref)), hid))
             opts.sort()
-            for _, _, hid in opts[: sp.max_hand_targets]:
+            far.sort()
+            for _, _, hid in opts[: sp.max_hand_targets] + far[: sp.max_hand_targets]:
                 out.append(Candidate("hand", (h,), hid, "hand"))
         # foot moves
         kin = self.sk.fk(pose.q)
@@ -869,7 +879,8 @@ class MoveModel:
             expect = expect.with_limb("LF", None).with_limb("RF", None)
         if b != expect:
             return None, "a dynamic hand move may only also let go of the other hand and cut both feet"
-        if mid.out_of_reach and mid.residuals.get("ik_error_m", 0.0) > self.dyn_extra:
+        if not cut and mid.out_of_reach and mid.residuals.get("ik_error_m", 0.0) > self.dyn_extra:
+            # as in _eval_hand: only a jump that cuts the feet may go past this
             return None, f"out of jumping reach by {mid.residuals['ik_error_m'] * 100:.0f} cm (jumps add up to {self.dyn_extra * 100:.0f} cm)"
         pose_b = pose_base if b == base else self.pose(b, q0=pose_base.q)
         if not pose_b.feasible:
@@ -1016,6 +1027,11 @@ class MoveModel:
         A hand that is already free (it let go in an earlier dyno) can only
         deadpoint or dyno_cut, since the other hand must keep holding.
 
+        A jump with the feet on reaches at most moves.max_dynamic_extra_reach_m past
+        static reach (measured with the feet holding). A target farther than that is
+        left to the landings that cut the feet (dyno_cut, full_dyno): for those the
+        landing pose and the jump physics decide.
+
         Args:
             state (State): start state.
             pose_a (PoseResult): start pose.
@@ -1036,13 +1052,14 @@ class MoveModel:
         if not self.cfg.rules.allow_dynamic or mid.feasible:
             return []  # end pose cannot be held: no dynamic move fixes that with the feet on
         short = mid.residuals.get("ik_error_m", 0.0) if mid.out_of_reach else 0.0
-        if short > self.dyn_extra:
-            return []
         feet_on = any(state.get(f) for f in FEET)
         cut_ok = self.cfg.rules.allow_cut_feet and feet_on
+        feet_reach = short <= self.dyn_extra  # a jump with the feet on can reach the target
+        if not feet_reach and not cut_ok:
+            return []
         release = state.get(h) is not None and state.get(other) is not None and state.hold(other) != cand.target
-        landings: list[tuple[str, State, bool]] = [("deadpoint", b, False)]
-        if release and feet_on:
+        landings: list[tuple[str, State, bool]] = [("deadpoint", b, False)] if feet_reach else []
+        if release and feet_on and feet_reach:
             landings.append(("dyno", b.with_limb(other, None), False))
         if cut_ok:
             landings.append(("dyno_cut", b.with_limb("LF", None).with_limb("RF", None), True))
@@ -1155,8 +1172,14 @@ class MoveModel:
 
     def _eval_double_dyno(self, state: State, pose_a: PoseResult, cand: Candidate) -> list[Move]:
         """
-        Both hands jump to one two-hand hold. Only allowed when neither hand can
-        reach the target statically; feet stay if the landing pose holds, else cut.
+        Both hands jump to one two-hand hold; feet stay if the landing pose holds, else cut.
+
+        The planner takes the least dynamic move that works, judged for each hold
+        (the user's choice, 2026-12-21): a static move first, then a one-hand jump
+        (deadpoint, dyno, dyno_cut, full_dyno; see _eval_hand), and a double dyno only
+        to a hold that no one-hand move reaches. Climbers use both kinds of jump; this is
+        the project's preference, not a rule of climbing. Between different holds the
+        cost decides.
 
         Args:
             state (State): start state.
@@ -1169,7 +1192,9 @@ class MoveModel:
         for h in HANDS:
             single = state.with_limb(h, (cand.target, "hand"))
             if self.reach_pose(single, h, q0=pose_a.q).feasible:
-                return []  # a static move to the target exists
+                return []  # a hand reaches the target statically
+            if self._eval_hand(state, pose_a, Candidate("hand", (h,), cand.target, "hand")):
+                return []  # a one-hand move (static or a jump) to the target works
         b = state.with_limb("LH", (cand.target, "hand")).with_limb("RH", (cand.target, "hand"))
         pose_b = self.pose(b, q0=pose_a.q)
         feet_cut = False

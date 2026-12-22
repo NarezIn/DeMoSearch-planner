@@ -1,16 +1,16 @@
 {
   "name": "Simon",
-  "_note": "PLACEHOLDER (170 cm / 65 kg). Replace with your own measurements. leg_length_m = floor to hip joint (~0.53 x height). Strength values left null default from body weight (see planner/config.py StrengthParams).",
+  "_note": "The climber's own measurements (height and arm span measured; updated 2026-12-07). leg_length_m = floor to hip joint. max_weighted_pullup_added_kg is the climber's own value. The other strength values (2026-12-21, at the climber's request) are those of a typical climbing coach (about V6-V7) at this height and weight, NOT measured: 20 mm hang +25 kg (Lattice Training's V5-V7 average is +24.2 kg, 7 s two-arm hang), back squat 85 kg (1.25x body weight; climbers rarely train squats, gym 'intermediate' is about 1.5x), 12 strict hanging leg raises (estimate). Leg press stays null (used only without a squat).",
   "height_m": 1.70,
   "arm_span_m": 1.72,
   "leg_length_m": 0.85,
   "weight_kg": 68,
   "sex": "male",
   "strength": {
-    "max_hang_20mm_added_kg": null,
+    "max_hang_20mm_added_kg": 25,
     "max_weighted_pullup_added_kg": 20,
-    "max_squat_kg": null,
+    "max_squat_kg": 85,
     "max_leg_press_kg": null,
-    "hanging_leg_raise_reps": null
+    "hanging_leg_raise_reps": 12
   }
 }

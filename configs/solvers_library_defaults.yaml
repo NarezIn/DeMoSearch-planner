@@ -1,0 +1,17 @@
+# stable-worldmodel 0.1.1's own defaults for the sampling solvers.
+#   python -m planner.cli ROUTE --body bodies/me.json --planner cem --solver-config configs/solvers_library_defaults.yaml
+# Slow with this physics: one CEM replan on wallC yellow took 228 s with 14 workers
+# (2026-12-18), so a climb takes about an hour. planner/solvers/config.py explains the
+# smaller defaults used otherwise. Predictive Sampling's defaults are the library's already.
+cem:
+  num_samples: 300
+  n_steps: 30
+  topk: 30
+icem:
+  num_samples: 300
+  n_steps: 30
+  topk: 30
+mppi:
+  num_samples: 300
+  n_steps: 30
+  topk: 30

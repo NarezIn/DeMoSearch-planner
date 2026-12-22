@@ -274,7 +274,9 @@ class StaticsParams:
 class SearchParams:
     """A* search settings."""
 
-    max_states: int = 600  # budget: states expanded before giving up
+    # Budget: states expanded before giving up. Same as the HTTP API's default and maximum
+    # (planner/api.py); wallC yellow, the hardest route so far, needs about 360.
+    max_states: int = 500
     n_alternatives: int = 3  # best beta + 2 alternatives
     # "admissible": remaining moves (from max reach) * a provable minimum move cost.
     #   A* then returns the cheapest beta, but the bound is weak (pose costs are
@@ -291,6 +293,15 @@ class SearchParams:
     # 0.5 vs 0: wallC yellow 54 vs 214 states (cost 28.1 vs 29.0), blue 187 vs 139
     # (58.1 vs 60.2), green 22 vs 27 (34.0 vs 27.9).
     informed_com_weight: float = 0.5
+    # informed: A*'s estimate is this times informed_heuristic (on top of heuristic_weight;
+    # the admissible estimate and the solvers' terminal estimate are not scaled). 2026-12-21:
+    # the route files exported that day made start poses cheaper, so the typical move cost
+    # behind the estimate fell (wallC green 4.74 -> 3.33), the estimate fell below the true
+    # remaining cost and the search spread out: yellow and green found no beta in 500 states.
+    # 1.4 brings it back to about its old size: yellow, green and blue then reach a beta in
+    # 39, 91 and 3 states (blue's beta is the one found with 1.0). The user's choice, instead of
+    # an estimate that calibrates itself or an anytime search (not built).
+    informed_scale: float = 1.4
     # Branching limits (after the distance filter). Every extra neighbor costs
     # one or two pose optimizations when the search reaches it.
     # Per hand per state, highest holds first. 4 was too few on dense real routes:
@@ -310,6 +321,21 @@ class SearchParams:
     # the heel at least this high relative to that leg's hip (a heel far below the hip
     # is a straight leg, not a hook).
     heel_min_above_hip_m: float = -0.15
+    # Static check after the search (the user's choice, 2026-12-21): the search prefers
+    # static moves one hold at a time, so a beta may still jump where a static sequence
+    # through other holds is cheaper. For each jump, a static-only search from the
+    # position before it (at most static_check_budget states) looks for the top or a
+    # later position of the same beta; the cheaper way is kept (search._prefer_static).
+    static_check: bool = True
+    static_check_budget: int = 150
+    # Which way the static check keeps (the user's choice, 2026-12-22): "any" replaces a
+    # jump whenever a static way is found, at any cost (a jump stays only where no static
+    # way was found within the budget); "cheaper" (the rule until then) replaces it only
+    # if the static way costs less. Ideally a jump is made where it is the intended beta,
+    # but the planner cannot know the setter's intention; this rule assumes it is static
+    # wherever a static way exists (declared in the report). The solvers' check follows
+    # the same setting (planner/solvers/mpc.py prefer_static).
+    static_check_rule: str = "any"
 
 
 @dataclass
