@@ -130,6 +130,20 @@ Blender, and gym data collection were done by hand.
 
 Newest first. Entries from the team's Claude chat are at the end of this section.
 
+### 2026-12-22 · reference betas · correction: the user did not write or correct the Blue V5 beta
+Tool: Claude Code
+What the agent did: While drafting the final report it called `blue_v5_correct_beta.json` the user's own ("human") beta, and later "written by Claude Opus 5.5 and corrected by Simon".
+What went wrong: False claims, according to the user. The user says that Claude Opus 5.5 wrote this beta and that they did not correct it. This contradicts:
+- the 2026-12-08 entry "reference replay · the user's reference file was edited wrongly" (it speaks of "the user's two corrections");
+- the 2026-12-08 entry "comparison with human betas" ("the user corrected blue from their own ascent");
+- the `revisions` note inside the beta file;
+- every entry that calls the Blue V5 reference a human beta, such as the crossed-limb and replay comparisons.
+How it was noticed: The user, reading the report draft.
+Fix: The report now separates the user's own ascent (ten held positions from video) from Claude's written beta, and says that all Blue V5 reference numbers refer to Claude's. The older entries and the beta file are left as they are.
+Not verified: the agent did not check the original transcripts, so this entry rests on the user's statement. The numbers do not change, only whose beta they describe. Who wrote the yellow and green reference betas is not settled either; the report calls them "reference betas".
+Evidence: this session (P, 2026-12-22).
+Status: DRAFT: needs team review
+
 ### 2026-12-21 · division of work · the agent proposed building hold-data compensation in the planner
 Tool: Claude Code
 What the agent did: To compensate for what the camera cannot see (previous entry), the agent proposed adding to the planner:
